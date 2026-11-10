@@ -12,6 +12,7 @@ import { save as showSaveDialog } from '@tauri-apps/plugin-dialog'
 import pathe from 'pathe'
 
 import bus from '@/bus'
+import { getEncodingName } from 'common/encoding'
 import { trackOpenFile, untrackOpenFile } from './open-files'
 
 export interface SaveEncoding {
@@ -65,19 +66,25 @@ const getRecommendTitleFromMarkdownString = (markdown: string): string => {
 }
 
 /**
- * Encode for disk. Electron used iconv-lite and could round-trip any legacy
- * encoding; a WebView only has `TextEncoder`, which is UTF-8 only. Rather than
- * silently rewriting a GBK/Latin-1 document as UTF-8, refuse it and let the
- * caller surface `mt::tab-save-failure` — re-encoding a file the user never
- * asked to convert is worse than not saving.
+ * Whether the document's on-disk encoding can be written as-is. Saving a
+ * legacy document has to go through the explicit UTF-8 conversion prompt;
+ * `undefined` means the tab was created in memory and is UTF-8.
+ */
+export const isUtf8Encoding = (encoding?: SaveEncoding | string): boolean => {
+  const name = typeof encoding === 'string' ? encoding : encoding?.encoding ?? 'utf8'
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '') === 'utf8'
+}
+
+/**
+ * Encode for disk. The WebView's `TextEncoder` is UTF-8 only. This function is
+ * still the last line of defence: a legacy encoding must be converted by the
+ * save path before it reaches here, never silently rewritten.
  */
 const encodeMarkdown = (markdown: string, options: SaveOptions = {}): Uint8Array => {
   const { adjustLineEndingOnSave, lineEnding } = options
-  const encoding = options.encoding?.encoding ?? 'utf8'
-  const normalized = encoding.toLowerCase().replace(/[^a-z0-9]/g, '')
-  if (normalized !== 'utf8') {
+  if (!isUtf8Encoding(options.encoding)) {
     throw new Error(
-      `Saving "${encoding}" documents is not supported yet; only UTF-8 can be written.`
+      `Saving "${options.encoding?.encoding}" documents requires UTF-8 conversion.`
     )
   }
 
@@ -117,23 +124,92 @@ const askForSavePath = async(file: UnsavedFile): Promise<string | null> => {
  * Resolves to the written path, or null when the user cancels the dialog or the
  * write fails — the caller uses that to decide whether a close may proceed.
  */
-export const saveDocument = async(
+export type EncodingConversionChoice = 'overwrite' | 'saveAs' | 'cancel'
+
+export interface EncodingConversionRequest {
+  filename: string
+  pathname?: string
+  sourceLabel: string
+  targetLabel: string
+  /** False for an explicit Save As, or for a buffer with no path to replace. */
+  allowOverwrite: boolean
+  respond: (choice: EncodingConversionChoice) => void
+}
+
+export const ENCODING_CONVERSION_ASK_EVENT = 'encoding-conversion::ask'
+
+// A legacy conversion is a user decision, so it is never skipped or answered
+// automatically. The save queue below keeps this prompt and any following
+// Save-As dialog from overlapping with another document's prompt.
+export const askAboutEncodingConversion = (
+  request: Omit<EncodingConversionRequest, 'respond'>
+): Promise<EncodingConversionChoice> => {
+  return new Promise<EncodingConversionChoice>((resolve) => {
+    let answered = false
+    const respond = (choice: EncodingConversionChoice): void => {
+      if (answered) return
+      answered = true
+      resolve(choice)
+    }
+    if (!bus.all.get(ENCODING_CONVERSION_ASK_EVENT)?.length) {
+      console.warn('[tauri-bridge] no encoding-conversion dialog mounted; cancelling save')
+      respond('cancel')
+      return
+    }
+    try {
+      bus.emit(ENCODING_CONVERSION_ASK_EVENT, { ...request, respond })
+    } catch (err) {
+      console.warn('[tauri-bridge] encoding-conversion dialog failed:', err)
+      respond('cancel')
+    }
+  })
+}
+
+const saveDocumentNow = async(
   file: UnsavedFile,
   dispatchLocal: DispatchLocal,
   forceDialog = false
 ): Promise<string | null> => {
   const { id, pathname, markdown, options } = file
-  const alreadyExistOnDisk = !!pathname && !forceDialog
-  let filePath = alreadyExistOnDisk ? pathname : null
+  const needsConversion = !isUtf8Encoding(options?.encoding)
+  let overwrite = !!pathname && !forceDialog
+  let filePath = overwrite ? pathname : null
 
-  if (!filePath) {
+  if (needsConversion) {
+    const allowOverwrite = !!pathname && !forceDialog
+    const choice = await askAboutEncodingConversion({
+      filename: file.filename,
+      pathname,
+      sourceLabel: getEncodingName({
+        encoding: options?.encoding?.encoding ?? 'utf8',
+        isBom: options?.encoding?.isBom
+      }),
+      targetLabel: getEncodingName({ encoding: 'utf8', isBom: false }),
+      allowOverwrite
+    })
+    if (choice === 'cancel') return null
+
+    if (choice === 'overwrite' && allowOverwrite) {
+      filePath = pathname
+      overwrite = true
+    } else {
+      filePath = await askForSavePath(file)
+      // Dialog canceled by the user — nothing has been written yet.
+      if (!filePath) return null
+      overwrite = false
+    }
+  } else if (!filePath) {
     filePath = await askForSavePath(file)
     // Dialog canceled by the user — not an error, and nothing to report.
     if (!filePath) return null
   }
 
+  const writeOptions = needsConversion
+    ? { ...options, encoding: { encoding: 'utf8', isBom: false } }
+    : options
+
   try {
-    await writeMarkdownFile(filePath, markdown, options)
+    await writeMarkdownFile(filePath, markdown, writeOptions)
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[tauri-bridge] error while saving:', err)
@@ -141,18 +217,42 @@ export const saveDocument = async(
     return null
   }
 
-  if (alreadyExistOnDisk) {
-    dispatchLocal('mt::tab-saved', [id])
+  const convertedEncoding = needsConversion
+    ? { encoding: 'utf8', isBom: false }
+    : undefined
+
+  if (overwrite) {
+    dispatchLocal('mt::tab-saved', convertedEncoding ? [id, convertedEncoding] : [id])
   } else {
     // Save-as moves the tab onto the new file; whatever it was showing before
     // is no longer open and should not stay watched.
     if (pathname) untrackOpenFile(pathname)
     trackOpenFile(filePath)
     dispatchLocal('mt::set-pathname', [
-      { id, pathname: filePath, filename: pathe.basename(filePath) }
+      {
+        id,
+        pathname: filePath,
+        filename: pathe.basename(filePath),
+        ...(convertedEncoding ? { encoding: convertedEncoding } : {})
+      }
     ])
   }
   return filePath
+}
+
+let saveDocumentQueue: Promise<unknown> = Promise.resolve()
+
+/**
+ * Serialize a whole save operation, including its conversion prompt and Save-As
+ * dialog. Parallel close-all saves must not stack two native dialogs, and the
+ * user's answer must belong to the document shown above it.
+ */
+export const saveDocument = (
+  ...args: Parameters<typeof saveDocumentNow>
+): Promise<string | null> => {
+  const run = saveDocumentQueue.then(() => saveDocumentNow(...args))
+  saveDocumentQueue = run.catch(() => undefined)
+  return run
 }
 
 // -----------------------------------------------------------------------------

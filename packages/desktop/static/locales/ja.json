@@ -858,7 +858,12 @@
     "unsafeFileDetail": "「{name}」は実行可能ファイルまたはスクリプトファイルです。開くとコンピューター上でプログラムが実行される可能性があります。この文書を信頼できる場合のみ続行してください。",
     "openAnyway": "それでも開く",
     "imageFilesFilter": "画像",
-    "documentFilesFilter": "ドキュメント"
+    "documentFilesFilter": "ドキュメント",
+    "encodingConversionTitle": "UTF-8 に変換",
+    "encodingConversionMessage": "{source} を {target} に変換して保存します。ファイルの文字コードが置き換わります。",
+    "encodingSaveAsOnly": "この操作では UTF-8 として名前を付けて保存することしかできません。",
+    "saveAsUtf8": "UTF-8 として保存",
+    "convertAndSave": "変換して保存"
   },
   "error": {
     "configSchemaViolation": "設定スキーマ違反",

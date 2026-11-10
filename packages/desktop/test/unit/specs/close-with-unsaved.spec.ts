@@ -80,6 +80,25 @@ describe('closing tabs with unsaved changes', () => {
     expect(dispatch).toHaveBeenCalledWith('mt::force-close-tabs-by-id', [['a', 'b']])
   })
 
+  it('keeps a legacy tab open when the user cancels UTF-8 conversion', async() => {
+    const { saveAndCloseTabs, UNSAVED_FILES_ASK_EVENT, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('cancel')
+    })
+    const dispatch = vi.fn()
+    const legacy = {
+      ...unsaved('a', '/docs/a.md'),
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf' }
+    }
+
+    await saveAndCloseTabs([legacy], dispatch)
+
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    const forced = dispatch.mock.calls.filter(([command]) => command === 'mt::force-close-tabs-by-id')
+    expect(forced.flatMap(([, args]) => args[0])).toEqual([])
+  })
+
   it('closes only the tabs that reached disk', async() => {
     const { saveAndCloseTabs, UNSAVED_FILES_ASK_EVENT, bus } = await load()
     answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
@@ -144,6 +163,22 @@ describe('closing the window with unsaved changes', () => {
 
     // Upstream closed regardless, discarding the edits the user had just asked
     // to keep. This build does not.
+    expect(destroyWindow).not.toHaveBeenCalled()
+  })
+
+  it('keeps the window open when a legacy conversion is cancelled', async() => {
+    const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('cancel')
+    })
+    const legacy = {
+      ...unsaved('a', '/docs/a.md'),
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf' }
+    }
+
+    await closeWindowConfirm([legacy], vi.fn())
+
     expect(destroyWindow).not.toHaveBeenCalled()
   })
 

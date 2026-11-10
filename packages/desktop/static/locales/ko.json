@@ -858,7 +858,12 @@
     "unsafeFileDetail": "\"{name}\"은(는) 실행 파일 또는 스크립트 파일입니다. 열면 컴퓨터에서 프로그램이 실행될 수 있습니다. 이 문서를 신뢰하는 경우에만 계속하세요.",
     "openAnyway": "그래도 열기",
     "imageFilesFilter": "이미지",
-    "documentFilesFilter": "문서"
+    "documentFilesFilter": "문서",
+    "encodingConversionTitle": "UTF-8로 변환",
+    "encodingConversionMessage": "{source} 파일을 {target}(으)로 변환하여 저장합니다. 파일 인코딩이 바뀝니다.",
+    "encodingSaveAsOnly": "이 요청에서는 UTF-8로 다른 이름 저장만 할 수 있습니다.",
+    "saveAsUtf8": "UTF-8로 저장",
+    "convertAndSave": "변환 후 저장"
   },
   "error": {
     "configSchemaViolation": "구성 스키마 위반",

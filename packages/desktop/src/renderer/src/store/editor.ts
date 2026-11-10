@@ -36,6 +36,7 @@ import type {
   BootstrapEditorConfig
 } from '@shared/types/files'
 import { trackOpenFile } from '@/tauri-bridge/open-files'
+import { isUtf8Encoding } from '@/tauri-bridge/save'
 import { enqueuePendingOpenFiles } from './openRequests'
 
 // ----------------------------------------------------------------------------
@@ -579,7 +580,7 @@ export const useEditorStore = defineStore('editor', {
     LISTEN_FOR_SET_PATHNAME(): void {
       window.electron.ipcRenderer.on('mt::set-pathname', (_, fileInfo) => {
         const { tabs } = this
-        const { pathname, id } = fileInfo
+        const { pathname, id, encoding: nextEncoding } = fileInfo
         const tab = tabs.find((f) => f.id === id)
         if (!tab) {
           console.error('[ERROR] Cannot change file path from unknown tab.')
@@ -601,14 +602,20 @@ export const useEditorStore = defineStore('editor', {
           window.DIRNAME = window.path.dirname(pathname)
         }
         if (tab) {
-          Object.assign(tab, { filename, pathname, isSaved: true })
+          Object.assign(tab, {
+            filename,
+            pathname,
+            isSaved: true,
+            ...(nextEncoding ? { encoding: nextEncoding } : {})
+          })
           debouncedSendBufferedState()
         }
       })
 
-      window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId) => {
+      window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId, nextEncoding) => {
         const tab = this.tabs.find((f) => f.id === tabId)
         if (tab) {
+          if (nextEncoding) tab.encoding = nextEncoding
           const lastEditIndex = tab.history.lastEditIndex
           if (
             typeof lastEditIndex === 'number' &&
@@ -1495,7 +1502,7 @@ export const useEditorStore = defineStore('editor', {
       const isDirty = history === undefined ? markdown !== oldMarkdown : historyMarksDirty
       if (isDirty) {
         tab.isSaved = false
-        if (pathname && autoSave) {
+        if (pathname && autoSave && isUtf8Encoding(tab.encoding)) {
           const options = getOptionsFromState(tab)
           this.HANDLE_AUTO_SAVE({
             id,
@@ -1531,7 +1538,7 @@ export const useEditorStore = defineStore('editor', {
         autoSaveTimers.delete(id)
 
         const tab = this.tabs.find((t) => t.id === id)
-        if (tab && !tab.isSaved) {
+        if (tab && !tab.isSaved && isUtf8Encoding(tab.encoding)) {
           const defaultPath = getRootFolderFromState(projectStore)
           window.electron.ipcRenderer.send(
             'mt::response-file-save',
@@ -1664,19 +1671,6 @@ export const useEditorStore = defineStore('editor', {
       })
       bus.on('mt::set-line-ending', (lineEnding) => {
         this.SET_LINE_ENDING(lineEnding as LineEnding)
-      })
-    },
-
-    LISTEN_FOR_SET_ENCODING(): void {
-      bus.on('mt::set-file-encoding', (encodingName) => {
-        if (!this.currentFile) return
-        const { encoding } = this.currentFile.encoding
-        if (encoding !== encodingName) {
-          this.currentFile.encoding.encoding = encodingName as string
-          this.currentFile.encoding.isBom = false
-          this.currentFile.isSaved = true
-          debouncedSendBufferedState()
-        }
       })
     },
 

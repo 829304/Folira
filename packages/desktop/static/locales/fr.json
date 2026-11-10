@@ -858,7 +858,12 @@
     "unsafeFileDetail": "« {name} » est un fichier exécutable ou un script. L’ouvrir pourrait exécuter des programmes sur votre ordinateur. Ne continuez que si vous faites confiance à ce document.",
     "openAnyway": "Ouvrir quand même",
     "imageFilesFilter": "Images",
-    "documentFilesFilter": "Documents"
+    "documentFilesFilter": "Documents",
+    "encodingConversionTitle": "Convertir en UTF-8",
+    "encodingConversionMessage": "« {source} » sera converti en « {target} » et enregistré. Cela remplace l’encodage du fichier.",
+    "encodingSaveAsOnly": "Cette demande permet uniquement d’enregistrer sous UTF-8.",
+    "saveAsUtf8": "Enregistrer sous UTF-8",
+    "convertAndSave": "Convertir et enregistrer"
   },
   "error": {
     "configSchemaViolation": "Violation du schéma de configuration",

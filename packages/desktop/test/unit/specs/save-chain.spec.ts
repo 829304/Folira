@@ -19,7 +19,9 @@ const UTF8 = { encoding: 'utf8', isBom: false }
 
 const load = async() => {
   vi.resetModules()
-  return import('../../../src/renderer/src/tauri-bridge/save')
+  const save = await import('../../../src/renderer/src/tauri-bridge/save')
+  const bus = (await import('../../../src/renderer/src/bus')).default
+  return { ...save, bus }
 }
 
 /** The bytes handed to `write_file`, decoded back for readable assertions. */
@@ -102,9 +104,83 @@ describe('saving a document', () => {
     expect(asText(written().bytes.slice(3))).toBe('hi')
   })
 
-  it('refuses a non-UTF-8 document rather than re-encoding it', async() => {
-    const { saveDocument } = await load()
+  it('asks before converting a non-UTF-8 document and then overwrites in UTF-8', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const dispatch = vi.fn()
+    let request: { respond: (choice: string) => void; sourceLabel: string; targetLabel: string; allowOverwrite: boolean } | null = null
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      request = payload as typeof request
+    })
+
+    const saving = saveDocument(
+      {
+        id: 't1',
+        filename: 'legacy.md',
+        pathname: '/docs/legacy.md',
+        markdown: '中文😀',
+        options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf' }
+      },
+      dispatch
+    )
+
+    await vi.waitFor(() => expect(request).not.toBeNull())
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(request!.sourceLabel).toBe('Simplified Chinese (GBK)')
+    expect(request!.targetLabel).toBe('UTF-8')
+    expect(request!.allowOverwrite).toBe(true)
+    request!.respond('overwrite')
+
+    await expect(saving).resolves.toBe('/docs/legacy.md')
+    expect(asText(written().bytes)).toBe('中文😀')
+    expect(written().bytes.slice(0, 3)).not.toEqual([0xef, 0xbb, 0xbf])
+    expect(dispatch.mock.calls).toEqual([
+      ['mt::tab-saved', ['t1', { encoding: 'utf8', isBom: false }]]
+    ])
+  })
+
+  it('writes a converted legacy document to a new path without touching the original', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    showSaveDialog.mockResolvedValue('/docs/converted.md')
+    let request: { respond: (choice: string) => void } | null = null
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      request = payload as typeof request
+    })
+
+    const saving = saveDocument(
+      {
+        id: 't1',
+        filename: 'legacy.md',
+        pathname: '/docs/legacy.md',
+        markdown: '中文',
+        options: { encoding: { encoding: 'big5', isBom: false }, lineEnding: 'lf' }
+      },
+      dispatch
+    )
+
+    await vi.waitFor(() => expect(request).not.toBeNull())
+    request!.respond('saveAs')
+    await expect(saving).resolves.toBe('/docs/converted.md')
+
+    expect(written().path).toBe('/docs/converted.md')
+    expect(asText(written().bytes)).toBe('中文')
+    expect(invoke.mock.calls.some(([command, args]) => command === 'write_file' && args.path === '/docs/legacy.md')).toBe(false)
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [
+      {
+        id: 't1',
+        pathname: '/docs/converted.md',
+        filename: 'converted.md',
+        encoding: { encoding: 'utf8', isBom: false }
+      }
+    ])
+  })
+
+  it('leaves a legacy document untouched when conversion is cancelled', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('cancel')
+    })
 
     const result = await saveDocument(
       {
@@ -117,12 +193,61 @@ describe('saving a document', () => {
       dispatch
     )
 
-    expect(
-      invoke.mock.calls.some(([command]) => command === 'write_file'),
-      'the file must be left as it was'
-    ).toBe(false)
-    expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
     expect(result).toBeNull()
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('does not offer to overwrite the original when saving as', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    let request: { allowOverwrite: boolean; respond: (choice: string) => void } | null = null
+    showSaveDialog.mockResolvedValue('/docs/legacy-copy.md')
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      request = payload as typeof request
+    })
+
+    const saving = saveDocument(
+      {
+        id: 't1',
+        filename: 'legacy.md',
+        pathname: '/docs/legacy.md',
+        markdown: '中文',
+        options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf' }
+      },
+      vi.fn(),
+      true
+    )
+
+    await vi.waitFor(() => expect(request).not.toBeNull())
+    expect(request!.allowOverwrite).toBe(false)
+    request!.respond('saveAs')
+    await expect(saving).resolves.toBe('/docs/legacy-copy.md')
+    expect(written().path).toBe('/docs/legacy-copy.md')
+  })
+
+  it('keeps the old encoding after a conversion write fails', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    invoke.mockImplementation((command: string) => command === 'write_file'
+      ? Promise.reject(new Error('disk full'))
+      : Promise.resolve())
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('overwrite')
+    })
+
+    const result = await saveDocument(
+      {
+        id: 't1',
+        filename: 'legacy.md',
+        pathname: '/docs/legacy.md',
+        markdown: '中文',
+        options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf' }
+      },
+      dispatch
+    )
+
+    expect(result).toBeNull()
+    expect(dispatch.mock.calls).toEqual([['mt::tab-save-failure', ['t1', 'disk full']]])
   })
 
   it('adopts the path chosen for an untitled document', async() => {
@@ -192,6 +317,7 @@ describe('save completion boundaries', () => {
     invoke.mockImplementation((command: string) => command === 'write_file' ? write.promise : Promise.resolve())
     const dispatch = vi.fn()
     const saving = saveDocument({ id: 'a', filename: 'a.md', pathname: '/docs/a.md', markdown: 'A' }, dispatch)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
 
     expect(written().path).toBe('/docs/a.md')
     expect(dispatch).not.toHaveBeenCalled()

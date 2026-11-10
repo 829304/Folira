@@ -1,9 +1,10 @@
-import { ENCODING_NAME_MAP, getEncodingName, type Encoding } from 'common/encoding'
+import { getEncodingName, type Encoding } from 'common/encoding'
 import { delay } from '@/util'
 import bus from '../bus'
 import getCommandDescriptionById from './descriptions'
 import { t } from '../i18n'
 import type { EditorState } from '@/store/editor'
+import { isUtf8Encoding } from '@/tauri-bridge/save'
 
 interface EncodingSubcommand {
   id: string
@@ -34,34 +35,22 @@ class FileEncodingCommand {
     this.subcommands = []
     this.subcommandSelectedIndex = -1
 
-    // Load encoding from current tab to highlight it.
+    if (!this._editorState.currentFile) return
+
     const encodingObj = this._getCurrentEncoding()
-    const { encoding, isBom } = encodingObj
+    this.subcommandSelectedIndex = 0
+    this.subcommands.push({
+      id: 'current',
+      description: `${getEncodingName(encodingObj)} - current`
+    })
 
-    // NOTE: We support UTF-BOM encodings but don't allow to set them.
-    if (isBom) {
-      this.subcommandSelectedIndex = 0
+    // Only UTF-8 can be written by the WebView. The menu still has to show
+    // what was read, and offer the one conversion the save path can perform.
+    if (!isUtf8Encoding(encodingObj)) {
       this.subcommands.push({
-        id: `${encoding}-bom`,
-        description: `${getEncodingName(encodingObj)} - current`
+        id: 'utf8',
+        description: 'UTF-8 - convert on save'
       })
-    }
-
-    let i = 0
-    for (const [key, value] of Object.entries(ENCODING_NAME_MAP)) {
-      const isTabEncoding = !isBom && key === encoding
-      const item: EncodingSubcommand = {
-        id: key,
-        description: isTabEncoding ? `${value} - current` : value
-      }
-      if (isTabEncoding) {
-        // Highlight current encoding and set it as first entry.
-        this.subcommandSelectedIndex = i
-        this.subcommands.unshift(item)
-      } else {
-        this.subcommands.push(item)
-      }
-      ++i
     }
   }
 
@@ -72,9 +61,10 @@ class FileEncodingCommand {
   }
 
   executeSubcommand = async(id: string): Promise<void> => {
-    // NOTE: We support UTF-BOM encodings but don't allow to set them.
-    if (!id.endsWith('-bom')) {
-      bus.emit('mt::set-file-encoding', id)
+    if (id === 'utf8') {
+      // Route through the normal save prompt: the conversion is only written
+      // after the user confirms the source and UTF-8 target.
+      bus.emit('mt::editor-ask-file-save')
     }
   }
 

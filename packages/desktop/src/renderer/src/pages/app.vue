@@ -38,6 +38,7 @@
         <rename />
         <import-modal />
         <unsaved-files-dialog />
+        <encoding-conversion-dialog />
       </div>
     </div>
   </div>
@@ -59,6 +60,7 @@ import ExportSettingDialog from '@/components/exportSettings/index.vue'
 import Rename from '@/components/rename/index.vue'
 import ImportModal from '@/components/import/index.vue'
 import UnsavedFilesDialog from '@/components/unsavedFilesDialog/index.vue'
+import EncodingConversionDialog from '@/components/encodingConversionDialog/index.vue'
 import bus from '@/bus'
 import { isTauri } from '@/tauri-bridge'
 import { setAfterCloseFailure, setBeforeCloseFlush } from '@/tauri-bridge/window'
@@ -252,7 +254,6 @@ onMounted(async () => {
   editorStore.LISTEN_FOR_SAVE_CLOSE()
   editorStore.LISTEN_FOR_RENAME()
   editorStore.LISTEN_FOR_SET_LINE_ENDING()
-  editorStore.LISTEN_FOR_SET_ENCODING()
   editorStore.LISTEN_FOR_SET_FINAL_NEWLINE()
   editorStore.LISTEN_FOR_NEW_TAB()
   editorStore.LISTEN_FOR_CLOSE_TAB()

@@ -858,7 +858,12 @@
     "unsafeFileDetail": "\"{name}\" is an executable or script file. Opening it may run programs on your computer. Only continue if you trust this document.",
     "openAnyway": "Open Anyway",
     "imageFilesFilter": "Images",
-    "documentFilesFilter": "Documents"
+    "documentFilesFilter": "Documents",
+    "encodingConversionTitle": "Convert to UTF-8",
+    "encodingConversionMessage": "“{source}” will be converted to “{target}” and saved. This replaces the file encoding.",
+    "encodingSaveAsOnly": "For this request, the only option is Save As UTF-8.",
+    "saveAsUtf8": "Save As UTF-8",
+    "convertAndSave": "Convert and Save"
   },
   "error": {
     "configSchemaViolation": "Configuration schema violation",

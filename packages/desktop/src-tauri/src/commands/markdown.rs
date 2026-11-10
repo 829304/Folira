@@ -52,6 +52,8 @@ pub struct MarkdownDocument {
 const BOM_UTF8: [u8; 3] = [0xef, 0xbb, 0xbf];
 const BOM_UTF16BE: [u8; 2] = [0xfe, 0xff];
 const BOM_UTF16LE: [u8; 2] = [0xff, 0xfe];
+const BOM_UTF32BE: [u8; 4] = [0x00, 0x00, 0xfe, 0xff];
+const BOM_UTF32LE: [u8; 4] = [0xff, 0xfe, 0x00, 0x00];
 
 /// Decode a text file, stripping any byte-order mark.
 ///
@@ -173,7 +175,14 @@ pub fn load_markdown(
     // the line in the same place and for the same reason. It also refuses
     // BOM-less UTF-16, which the detector cannot recognise either; failing
     // plainly beats opening a screenful of CJK noise.
-    if bytes.contains(&0) {
+    // A BOM-marked UTF-16 document legitimately contains NUL bytes. UTF-32
+    // shares the UTF-16LE prefix, so reject it before treating the prefix as
+    // proof of text; otherwise its interleaved NULs become a mojibake document.
+    if bytes.starts_with(&BOM_UTF32LE) || bytes.starts_with(&BOM_UTF32BE) {
+        return Err("not a text document".to_string());
+    }
+    let has_utf16_bom = bytes.starts_with(&BOM_UTF16LE) || bytes.starts_with(&BOM_UTF16BE);
+    if bytes.contains(&0) && !has_utf16_bom {
         return Err("not a text document".to_string());
     }
     let (raw, encoding) = decode_text(&bytes, region_hint());
@@ -256,6 +265,22 @@ mod tests {
 
         assert_eq!(text, "# Title\n");
         assert_eq!(encoding, enc("utf8", true));
+    }
+
+    #[test]
+    fn loads_a_utf16_document_with_a_bom_instead_of_calling_it_binary() {
+        let mut bytes = BOM_UTF16LE.to_vec();
+        for unit in "# A\r\n".encode_utf16() {
+            bytes.extend_from_slice(&unit.to_le_bytes());
+        }
+        let path = write_temp("mt-utf16-bom.md", &bytes);
+        let document = load_markdown(&path, "lf", false).unwrap();
+
+        assert_eq!(document.markdown, "# A\n");
+        assert_eq!(document.encoding.encoding, "utf16le");
+        assert!(document.encoding.is_bom);
+        assert_eq!(document.line_ending, "crlf");
+        assert!(document.adjust_line_ending_on_save);
     }
 
     #[test]
@@ -368,6 +393,16 @@ mod tests {
         assert_eq!(trailing_newlines("a\n"), 1);
         assert_eq!(trailing_newlines("a\n\n"), 2);
         assert_eq!(trailing_newlines("a\n\n\n"), 2, "two or more is one bucket");
+    }
+
+    #[test]
+    fn refuses_utf32_that_shares_the_utf16le_prefix() {
+        let path = write_temp(
+            "mt-utf32le.md",
+            &[0xff, 0xfe, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00],
+        );
+        let err = load_markdown(&path, "lf", false).unwrap_err();
+        assert!(err.contains("not a text"), "unexpected message: {err}");
     }
 
     #[test]

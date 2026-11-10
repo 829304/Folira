@@ -858,7 +858,12 @@
     "unsafeFileDetail": "\"{name}\" bir yürütülebilir veya betik dosyasıdır. Açmak, bilgisayarınızda program çalıştırabilir. Yalnızca bu belgeye güveniyorsanız devam edin.",
     "openAnyway": "Yine de aç",
     "imageFilesFilter": "Görseller",
-    "documentFilesFilter": "Belgeler"
+    "documentFilesFilter": "Belgeler",
+    "encodingConversionTitle": "UTF-8'e dönüştür",
+    "encodingConversionMessage": "{source} {target} olarak dönüştürülüp kaydedilecek. Bu, dosyanın kodlamasını değiştirir.",
+    "encodingSaveAsOnly": "Bu istek için yalnızca UTF-8 olarak farklı kaydetme kullanılabilir.",
+    "saveAsUtf8": "UTF-8 olarak kaydet",
+    "convertAndSave": "Dönüştür ve kaydet"
   },
   "error": {
     "configSchemaViolation": "Yapılandırma şeması ihlali",

@@ -858,7 +858,12 @@
     "unsafeFileDetail": "„{name}“ ist eine ausführbare Datei oder ein Skript. Das Öffnen kann Programme auf Ihrem Computer ausführen. Fahren Sie nur fort, wenn Sie diesem Dokument vertrauen.",
     "openAnyway": "Trotzdem öffnen",
     "imageFilesFilter": "Bilder",
-    "documentFilesFilter": "Dokumente"
+    "documentFilesFilter": "Dokumente",
+    "encodingConversionTitle": "Nach UTF-8 konvertieren",
+    "encodingConversionMessage": "„{source}“ wird nach „{target}“ konvertiert und gespeichert. Dadurch wird die Kodierung der Datei ersetzt.",
+    "encodingSaveAsOnly": "Für diese Anfrage ist nur „Speichern unter“ als UTF-8 möglich.",
+    "saveAsUtf8": "Als UTF-8 speichern",
+    "convertAndSave": "Konvertieren und speichern"
   },
   "error": {
     "configSchemaViolation": "Konfigurationsschema-Verletzung",

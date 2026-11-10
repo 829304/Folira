@@ -858,7 +858,12 @@
     "unsafeFileDetail": "「{name}」是可執行檔或指令碼檔案。開啟它可能會在你的電腦上執行程式。請僅在信任此文件時繼續。",
     "openAnyway": "仍要開啟",
     "imageFilesFilter": "圖片",
-    "documentFilesFilter": "文件"
+    "documentFilesFilter": "文件",
+    "encodingConversionTitle": "轉換為 UTF-8",
+    "encodingConversionMessage": "「{source}」將轉換為「{target}」並儲存，這會取代檔案編碼。",
+    "encodingSaveAsOnly": "此請求只能另存為 UTF-8。",
+    "saveAsUtf8": "另存為 UTF-8",
+    "convertAndSave": "轉換並儲存"
   },
   "error": {
     "configSchemaViolation": "設定結構違規",
