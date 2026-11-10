@@ -37,7 +37,7 @@ describe('useEditorStore SHOW_IMAGE_DELETION_URL', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
-    ;(notice.notify as ReturnType<typeof vi.fn>).mockResolvedValue(undefined)
+    ;(notice.notify as ReturnType<typeof vi.fn>).mockResolvedValue(true)
   })
 
   it('notifies with a confirm toast pinned for 20s carrying the deletion URL', () => {

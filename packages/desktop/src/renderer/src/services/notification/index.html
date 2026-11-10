@@ -1,27 +1,17 @@
 <div class="mt-notification">
-  <div class="notice-bg"></div>
-  <div class="fluent-container">
-    <div class="fluent"></div>
+  <div class="toast-icon">
+    {{icon}}
   </div>
-  <div class="content">
-    <div class="title">
-      <div class="icon-wrapper">
-        <svg class="icon" aria-hidden="true">
-          <use xlink:href="#{{icon}}"></use>
-        </svg>
-      </div>
-      <span>{{title}}</span>
-      <svg class="icon close" aria-hidden="true">
-        <use xlink:href="#icon-close"></use>
-      </svg>
+  <div class="toast-content">
+    <div class="toast-header">
+      <div class="toast-title">{{title}}</div>
+      <button class="toast-close" type="button">
+        <span class="toast-close-glyph" aria-hidden="true">×</span>
+      </button>
     </div>
-    <div class="body">
-      <div class="left-text">{{message}}</div>
-      <div class="confirm icon-wrapper">
-        <svg class="icon" aria-hidden="true">
-          <use xlink:href="#icon-confirm"></use>
-        </svg>
-      </div>
+    <div class="toast-body">{{message}}</div>
+    <div class="toast-actions">
+      <button class="toast-action" type="button"></button>
     </div>
   </div>
 </div>

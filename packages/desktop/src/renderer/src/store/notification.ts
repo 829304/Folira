@@ -23,8 +23,8 @@ export const useNotificationStore = defineStore('notification', () => {
       const options: NotifyOptions = Object.assign({ ...DEFAULT_OPTS }, opts as Partial<NotifyOptions>, {
         showConfirm: true
       })
-      await notice.notify(options)
-      window.electron.shell.openExternal('http://pandoc.org')
+      const confirmed = await notice.notify(options)
+      if (confirmed) window.electron.shell.openExternal('http://pandoc.org')
     })
   }
 

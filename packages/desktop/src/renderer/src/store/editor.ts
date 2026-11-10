@@ -488,8 +488,8 @@ export const useEditorStore = defineStore('editor', {
           showConfirm: true,
           time: 20000
         })
-        .then(() => {
-          window.electron.clipboard.writeText(deletionUrl)
+        .then((confirmed) => {
+          if (confirmed) window.electron.clipboard.writeText(deletionUrl)
         })
     },
 
@@ -1627,19 +1627,16 @@ export const useEditorStore = defineStore('editor', {
     },
 
     LISTEN_FOR_EXPORT_SUCCESS(): void {
-      window.electron.ipcRenderer.on('mt::export-success', (_, payload) => {
+      window.electron.ipcRenderer.on('mt::export-success', async(_, payload) => {
         const filePath = payload?.filePath ?? ''
-        notice
-          .notify({
-            title: t('store.editor.exportSuccessTitle'),
-            message: t('store.editor.exportSuccessMessage', {
-              name: window.path.basename(filePath)
-            }),
-            showConfirm: true
-          })
-          .then(() => {
-            window.electron.shell.showItemInFolder(filePath)
-          })
+        const confirmed = await notice.notify({
+          title: t('store.editor.exportSuccessTitle'),
+          message: t('store.editor.exportSuccessMessage', {
+            name: window.path.basename(filePath)
+          }),
+          showConfirm: true
+        })
+        if (confirmed) window.electron.shell.showItemInFolder(filePath)
       })
     },
 

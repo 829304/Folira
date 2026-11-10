@@ -26,22 +26,14 @@ export const useAutoUpdatesStore = defineStore('autoUpdates', () => {
         message: String(message ?? '')
       })
     })
-    window.electron.ipcRenderer.on('mt::UPDATE_AVAILABLE', (_e, message) => {
-      notice
-        .notify({
-          title: t('notifications.updateAvailableTitle'),
-          type: 'primary',
-          message: String(message ?? ''),
-          showConfirm: true
-        })
-        .then(() => {
-          const needUpdate = true
-          window.electron.ipcRenderer.send('mt::NEED_UPDATE', { needUpdate })
-        })
-        .catch(() => {
-          const needUpdate = false
-          window.electron.ipcRenderer.send('mt::NEED_UPDATE', { needUpdate })
-        })
+    window.electron.ipcRenderer.on('mt::UPDATE_AVAILABLE', async(_e, message) => {
+      const confirmed = await notice.notify({
+        title: t('notifications.updateAvailableTitle'),
+        type: 'primary',
+        message: String(message ?? ''),
+        showConfirm: true
+      })
+      window.electron.ipcRenderer.send('mt::NEED_UPDATE', { needUpdate: confirmed })
     })
   }
 
