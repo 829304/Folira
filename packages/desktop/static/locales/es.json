@@ -863,7 +863,9 @@
     "encodingConversionMessage": "«{source}» se convertirá a «{target}» y se guardará. Esto sustituye la codificación del archivo.",
     "encodingSaveAsOnly": "Para esta solicitud solo se puede guardar como UTF-8.",
     "saveAsUtf8": "Guardar como UTF-8",
-    "convertAndSave": "Convertir y guardar"
+    "convertAndSave": "Convertir y guardar",
+    "saveConflict": "El archivo cambió en el disco durante el guardado. No se sobrescribió nada.",
+    "saveAsSamePath": "Elige una ruta diferente para conservar el archivo original."
   },
   "error": {
     "configSchemaViolation": "Violación del esquema de configuración",

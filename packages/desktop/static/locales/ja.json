@@ -863,7 +863,9 @@
     "encodingConversionMessage": "{source} を {target} に変換して保存します。ファイルの文字コードが置き換わります。",
     "encodingSaveAsOnly": "この操作では UTF-8 として名前を付けて保存することしかできません。",
     "saveAsUtf8": "UTF-8 として保存",
-    "convertAndSave": "変換して保存"
+    "convertAndSave": "変換して保存",
+    "saveConflict": "保存中にファイルがディスク上で変更されました。上書きは行われていません。",
+    "saveAsSamePath": "元のファイルを残すには別のパスを選択してください。"
   },
   "error": {
     "configSchemaViolation": "設定スキーマ違反",

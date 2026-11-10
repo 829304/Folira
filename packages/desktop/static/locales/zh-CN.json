@@ -863,7 +863,9 @@
     "encodingConversionMessage": "“{source}”将转换为“{target}”并保存，这会替换文件编码。",
     "encodingSaveAsOnly": "此请求只能另存为 UTF-8。",
     "saveAsUtf8": "另存为 UTF-8",
-    "convertAndSave": "转换并保存"
+    "convertAndSave": "转换并保存",
+    "saveConflict": "保存期间文件已在磁盘上发生变更，未覆盖原文件。",
+    "saveAsSamePath": "请选择与原文件不同的路径，以保留原文件。"
   },
   "error": {
     "configSchemaViolation": "配置架构违规",

@@ -85,6 +85,13 @@ export interface IFileState {
   muyaIndexCursor: unknown
   notifications: FileNotification[]
   lastSavedHistoryId?: number
+  // Monotonic in-memory edit counter used to match a save receipt to the
+  // document version that was actually written. Never persisted.
+  revision?: number
+  // Monotonic counter for path/encoding/save-option changes. Kept separate
+  // from content revision so a successful save may update both without making
+  // its own close receipt stale.
+  stateRevision?: number
   // Muya block tree; only populated for the actively edited tab.
   isMixedLineEndings?: boolean
 }

@@ -36,7 +36,11 @@ import type {
   BootstrapEditorConfig
 } from '@shared/types/files'
 import { trackOpenFile } from '@/tauri-bridge/open-files'
-import { isUtf8Encoding } from '@/tauri-bridge/save'
+import {
+  isUtf8Encoding,
+  noteDocumentRevision,
+  noteDocumentStateRevision
+} from '@/tauri-bridge/save'
 import { enqueuePendingOpenFiles } from './openRequests'
 
 // ----------------------------------------------------------------------------
@@ -371,6 +375,10 @@ export const useEditorStore = defineStore('editor', {
       tab.id = oldId
       tab.notifications = oldNotifications
       tab.scrollTop = oldScrollTop
+      tab.revision = (tab.revision ?? 0) + 1
+      noteDocumentRevision(tab.id, tab.revision)
+      tab.stateRevision = (tab.stateRevision ?? 0) + 1
+      noteDocumentStateRevision(tab.id, tab.stateRevision)
       if (oldHistory) {
         tab.history = oldHistory
       }
@@ -608,6 +616,8 @@ export const useEditorStore = defineStore('editor', {
             isSaved: true,
             ...(nextEncoding ? { encoding: nextEncoding } : {})
           })
+          tab.stateRevision = (tab.stateRevision ?? 0) + 1
+          noteDocumentStateRevision(tab.id, tab.stateRevision)
           debouncedSendBufferedState()
         }
       })
@@ -615,7 +625,11 @@ export const useEditorStore = defineStore('editor', {
       window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId, nextEncoding) => {
         const tab = this.tabs.find((f) => f.id === tabId)
         if (tab) {
-          if (nextEncoding) tab.encoding = nextEncoding
+          if (nextEncoding) {
+            tab.encoding = nextEncoding
+            tab.stateRevision = (tab.stateRevision ?? 0) + 1
+            noteDocumentStateRevision(tab.id, tab.stateRevision)
+          }
           const lastEditIndex = tab.history.lastEditIndex
           if (
             typeof lastEditIndex === 'number' &&
@@ -825,6 +839,8 @@ export const useEditorStore = defineStore('editor', {
         if (tab.pathname === src) {
           tab.pathname = dest
           tab.filename = window.path.basename(dest)
+          tab.stateRevision = (tab.stateRevision ?? 0) + 1
+          noteDocumentStateRevision(tab.id, tab.stateRevision)
         }
       })
       // Keep DIRNAME in sync when the active tab is the one being renamed,
@@ -1469,6 +1485,10 @@ export const useEditorStore = defineStore('editor', {
 
       markdown = adjustTrailingNewlines(markdown, trimTrailingNewline)
       tab.markdown = markdown
+      if (markdown !== oldMarkdown) {
+        tab.revision = (tab.revision ?? 0) + 1
+        noteDocumentRevision(id, tab.revision)
+      }
 
       if (oldMarkdown.length === 0 && markdown.length === 1 && markdown[0] === '\n') {
         debouncedSendBufferedState()
@@ -1656,6 +1676,8 @@ export const useEditorStore = defineStore('editor', {
       if (lineEnding !== oldLineEnding) {
         this.currentFile.lineEnding = lineEnding
         this.currentFile.adjustLineEndingOnSave = lineEnding !== 'lf'
+        this.currentFile.stateRevision = (this.currentFile.stateRevision ?? 0) + 1
+        noteDocumentStateRevision(this.currentFile.id, this.currentFile.stateRevision)
         this.currentFile.isSaved = true
         this.UPDATE_LINE_ENDING_MENU()
         debouncedSendBufferedState()
@@ -1677,6 +1699,8 @@ export const useEditorStore = defineStore('editor', {
         const { trimTrailingNewline } = this.currentFile
         if (trimTrailingNewline !== value) {
           this.currentFile.trimTrailingNewline = value as number
+          this.currentFile.stateRevision = (this.currentFile.stateRevision ?? 0) + 1
+          noteDocumentStateRevision(this.currentFile.id, this.currentFile.stateRevision)
           this.currentFile.isSaved = true
           debouncedSendBufferedState()
         }

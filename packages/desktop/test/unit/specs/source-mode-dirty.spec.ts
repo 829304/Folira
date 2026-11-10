@@ -24,6 +24,7 @@ vi.mock('@/services/notification', () => ({
 }))
 
 import { useEditorStore } from '@/store/editor'
+import { currentDocumentRevision } from '@/tauri-bridge/save'
 
 // #4455: editing in Source Code mode and closing without switching back to
 // WYSIWYG silently dropped the save prompt. Source-mode content changes reach
@@ -68,6 +69,18 @@ describe('useEditorStore LISTEN_FOR_CONTENT_CHANGE — source-mode dirty trackin
     store.LISTEN_FOR_CONTENT_CHANGE({ id: 'tab-1', markdown: 'hello' })
 
     expect(tab.isSaved).toBe(true)
+  })
+
+  it('advances the document revision when content changes', () => {
+    const store = useEditorStore()
+    const tab = makeSavedTab(store)
+    tab.id = 'revision-tab'
+    store.tabIdToIndex = { 'revision-tab': 0 }
+    const before = currentDocumentRevision('revision-tab')
+
+    store.LISTEN_FOR_CONTENT_CHANGE({ id: 'revision-tab', markdown: 'hello world' })
+
+    expect(currentDocumentRevision('revision-tab')).toBeGreaterThan(before)
   })
 
   it('leaves the WYSIWYG history-based path unchanged (history present, edit matches saved id)', () => {

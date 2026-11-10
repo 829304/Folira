@@ -863,7 +863,9 @@
     "encodingConversionMessage": "「{source}」將轉換為「{target}」並儲存，這會取代檔案編碼。",
     "encodingSaveAsOnly": "此請求只能另存為 UTF-8。",
     "saveAsUtf8": "另存為 UTF-8",
-    "convertAndSave": "轉換並儲存"
+    "convertAndSave": "轉換並儲存",
+    "saveConflict": "儲存期間檔案已在磁碟上發生變更，未覆寫原檔案。",
+    "saveAsSamePath": "請選擇與原檔案不同的路徑，以保留原檔案。"
   },
   "error": {
     "configSchemaViolation": "設定結構違規",

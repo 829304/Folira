@@ -63,7 +63,7 @@ import UnsavedFilesDialog from '@/components/unsavedFilesDialog/index.vue'
 import EncodingConversionDialog from '@/components/encodingConversionDialog/index.vue'
 import bus from '@/bus'
 import { isTauri } from '@/tauri-bridge'
-import { setAfterCloseFailure, setBeforeCloseFlush } from '@/tauri-bridge/window'
+import { setAfterCloseFailure, setBeforeCloseFlush, setBeforeDestroy } from '@/tauri-bridge/window'
 import { flushFinalSessionSnapshot } from '@/store/bufferedState'
 import { recoverAfterFailedClose, startStartupSession } from '@/store/startupSession'
 import { markStartup } from '@/util/startupTrace'
@@ -286,6 +286,7 @@ onMounted(async () => {
     sourceCodeModeEnabled: false
   })
   setBeforeCloseFlush(flushFinalSessionSnapshot)
+  setBeforeDestroy(() => editorStore.tabs.every((tab) => tab.isSaved))
   setAfterCloseFailure(recoverAfterFailedClose)
   startStartupSession().catch((err) => console.error('[session] startup failed:', err))
 

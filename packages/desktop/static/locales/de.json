@@ -863,7 +863,9 @@
     "encodingConversionMessage": "„{source}“ wird nach „{target}“ konvertiert und gespeichert. Dadurch wird die Kodierung der Datei ersetzt.",
     "encodingSaveAsOnly": "Für diese Anfrage ist nur „Speichern unter“ als UTF-8 möglich.",
     "saveAsUtf8": "Als UTF-8 speichern",
-    "convertAndSave": "Konvertieren und speichern"
+    "convertAndSave": "Konvertieren und speichern",
+    "saveConflict": "Die Datei wurde während des Speicherns auf dem Datenträger geändert. Es wurde nichts überschrieben.",
+    "saveAsSamePath": "Wählen Sie einen anderen Pfad, um die Originaldatei zu erhalten."
   },
   "error": {
     "configSchemaViolation": "Konfigurationsschema-Verletzung",

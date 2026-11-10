@@ -34,6 +34,26 @@ beforeEach(() => {
 })
 
 describe('the session flush at window close', () => {
+  it('refuses to destroy while the final unsaved guard says no', async() => {
+    const bridge = await load()
+    bridge.setBeforeCloseFlush(async() => 'written')
+    bridge.setBeforeDestroy(() => false)
+
+    await expect(bridge.closeWindow()).rejects.toThrow('unsaved editor changes')
+
+    expect(destroy).not.toHaveBeenCalled()
+  })
+
+  it('allows an explicit discard to bypass the final unsaved guard', async() => {
+    const bridge = await load()
+    bridge.setBeforeCloseFlush(async() => 'written')
+    bridge.setBeforeDestroy(() => false)
+
+    await bridge.closeWindow(true)
+
+    expect(destroy).toHaveBeenCalledOnce()
+  })
+
   it('runs after writing the pending preferences and before destroy', async() => {
     const bridge = await load()
     const order: string[] = []

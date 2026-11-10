@@ -863,7 +863,9 @@
     "encodingConversionMessage": "{source} 파일을 {target}(으)로 변환하여 저장합니다. 파일 인코딩이 바뀝니다.",
     "encodingSaveAsOnly": "이 요청에서는 UTF-8로 다른 이름 저장만 할 수 있습니다.",
     "saveAsUtf8": "UTF-8로 저장",
-    "convertAndSave": "변환 후 저장"
+    "convertAndSave": "변환 후 저장",
+    "saveConflict": "저장 중에 디스크의 파일이 변경되었습니다. 덮어쓰지 않았습니다.",
+    "saveAsSamePath": "원본 파일을 보존하려면 다른 경로를 선택하세요."
   },
   "error": {
     "configSchemaViolation": "구성 스키마 위반",

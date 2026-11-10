@@ -38,7 +38,9 @@ describe('saving a document', () => {
   beforeEach(() => {
     invoke.mockReset()
     showSaveDialog.mockReset()
-    invoke.mockResolvedValue(undefined)
+    invoke.mockImplementation((command: string) => command === 'stat'
+      ? Promise.resolve({ mtimeMs: 1, size: 10 })
+      : Promise.resolve(undefined))
   })
 
   it('writes an already-saved document straight back', async() => {
@@ -228,9 +230,11 @@ describe('saving a document', () => {
   it('keeps the old encoding after a conversion write fails', async() => {
     const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const dispatch = vi.fn()
-    invoke.mockImplementation((command: string) => command === 'write_file'
-      ? Promise.reject(new Error('disk full'))
-      : Promise.resolve())
+    invoke.mockImplementation((command: string) => command === 'stat'
+      ? Promise.resolve({ mtimeMs: 1, size: 10 })
+      : command === 'write_file'
+        ? Promise.reject(new Error('disk full'))
+        : Promise.resolve())
     bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
       ;(payload as { respond: (choice: string) => void }).respond('overwrite')
     })
@@ -248,6 +252,189 @@ describe('saving a document', () => {
 
     expect(result).toBeNull()
     expect(dispatch.mock.calls).toEqual([['mt::tab-save-failure', ['t1', 'disk full']]])
+  })
+
+  it('does not acknowledge a revision that became stale during the conversion prompt', async() => {
+    const { saveDocument, noteDocumentRevision, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    noteDocumentRevision('t1', 1)
+    let request: { respond: (choice: string) => void } | null = null
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => { request = payload as typeof request })
+
+    const saving = saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1 }
+    }, dispatch)
+    await vi.waitFor(() => expect(request).not.toBeNull())
+    noteDocumentRevision('t1', 2)
+    request!.respond('overwrite')
+
+    await expect(saving).resolves.toBeNull()
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
+  })
+
+  it('rejects a queued save whose path or encoding state changed', async() => {
+    const { saveDocument, noteDocumentStateRevision } = await load()
+    const dispatch = vi.fn()
+    noteDocumentStateRevision('t1', 2)
+
+    await expect(saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: {
+        encoding: { encoding: 'gbk', isBom: false },
+        lineEnding: 'lf',
+        revision: 1,
+        stateRevision: 1
+      }
+    }, dispatch)).resolves.toBeNull()
+
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('does not acknowledge a revision that changed while the converted bytes were being written', async() => {
+    const { saveDocument, noteDocumentRevision, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const write = pendingWrite()
+    const dispatch = vi.fn()
+    noteDocumentRevision('t1', 1)
+    invoke.mockImplementation((command: string) => command === 'stat'
+      ? Promise.resolve({ mtimeMs: 1, size: 10 })
+      : command === 'write_file' ? write.promise : Promise.resolve(undefined))
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('overwrite')
+    })
+
+    const saving = saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1 }
+    }, dispatch)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
+    noteDocumentRevision('t1', 2)
+    write.resolve()
+
+    await expect(saving).resolves.toBeNull()
+    expect(dispatch.mock.calls).toEqual([['mt::tab-save-failure', ['t1', 'The file changed on disk while saving. Nothing was overwritten.']]])
+  })
+
+  it('refuses to overwrite a source file that changed while the conversion prompt was open', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    let statCalls = 0
+    invoke.mockImplementation((command: string) => {
+      if (command === 'stat') {
+        statCalls += 1
+        return Promise.resolve(statCalls === 1 ? { mtimeMs: 1, size: 10 } : { mtimeMs: 2, size: 11 })
+      }
+      return Promise.resolve(undefined)
+    })
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('overwrite')
+    })
+
+    await expect(saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 0 }
+    }, dispatch)).resolves.toBeNull()
+
+    expect(statCalls).toBe(2)
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
+  })
+
+  it('hands an external source change to the existing conflict flow', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    let statCalls = 0
+    invoke.mockImplementation((command: string) => {
+      if (command === 'stat') {
+        statCalls += 1
+        return Promise.resolve(statCalls === 1 ? { mtimeMs: 1, size: 10 } : { mtimeMs: 2, size: 11 })
+      }
+      if (command === 'read_markdown_file') {
+        return Promise.resolve({
+          markdown: 'external content',
+          filename: 'legacy.md',
+          pathname: '/docs/legacy.md',
+          encoding: { encoding: 'gbk', isBom: false },
+          lineEnding: 'lf',
+          adjustLineEndingOnSave: false,
+          trimTrailingNewline: 0,
+          isMixedLineEndings: false
+        })
+      }
+      return Promise.resolve(undefined)
+    })
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('overwrite')
+    })
+
+    await expect(saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 0 }
+    }, dispatch)).resolves.toBeNull()
+
+    expect(dispatch.mock.calls[0][0]).toBe('mt::update-file')
+    expect(dispatch.mock.calls[0][1][0]).toMatchObject({ type: 'change', change: { pathname: '/docs/legacy.md' } })
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+  })
+
+  it('refuses conversion when the source version cannot be read', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    invoke.mockImplementation((command: string) => {
+      if (command === 'stat') return Promise.reject(new Error('network path unavailable'))
+      return Promise.resolve(undefined)
+    })
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('overwrite')
+    })
+
+    await expect(saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 0 }
+    }, dispatch)).resolves.toBeNull()
+
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
+  })
+
+  it('rejects Save As when the chosen path is the source file', async() => {
+    const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const dispatch = vi.fn()
+    showSaveDialog.mockResolvedValue('/docs/legacy.md')
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('saveAs')
+    })
+
+    await expect(saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 0 }
+    }, dispatch, true)).resolves.toBeNull()
+
+    expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
+    expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
   })
 
   it('adopts the path chosen for an untitled document', async() => {
@@ -308,7 +495,9 @@ describe('save completion boundaries', () => {
   beforeEach(() => {
     invoke.mockReset()
     showSaveDialog.mockReset()
-    invoke.mockResolvedValue(undefined)
+    invoke.mockImplementation((command: string) => command === 'stat'
+      ? Promise.resolve({ mtimeMs: 1, size: 10 })
+      : Promise.resolve(undefined))
   })
 
   it('does not acknowledge an existing file until its write completes', async() => {

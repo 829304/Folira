@@ -863,7 +863,9 @@
     "encodingConversionMessage": "{source} {target} olarak dönüştürülüp kaydedilecek. Bu, dosyanın kodlamasını değiştirir.",
     "encodingSaveAsOnly": "Bu istek için yalnızca UTF-8 olarak farklı kaydetme kullanılabilir.",
     "saveAsUtf8": "UTF-8 olarak kaydet",
-    "convertAndSave": "Dönüştür ve kaydet"
+    "convertAndSave": "Dönüştür ve kaydet",
+    "saveConflict": "Kaydetme sırasında dosya diskte değişti. Hiçbir şeyin üzerine yazılmadı.",
+    "saveAsSamePath": "Orijinal dosyayı korumak için farklı bir yol seçin."
   },
   "error": {
     "configSchemaViolation": "Yapılandırma şeması ihlali",

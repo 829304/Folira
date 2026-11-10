@@ -99,6 +99,26 @@ describe('closing tabs with unsaved changes', () => {
     expect(forced.flatMap(([, args]) => args[0])).toEqual([])
   })
 
+  it('does not force-close a tab edited after its save reached disk', async() => {
+    const { saveAndCloseTabs, UNSAVED_FILES_ASK_EVENT, bus, noteDocumentRevision } = await load()
+    answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
+    let resolveWrite!: () => void
+    const write = new Promise<void>((resolve) => { resolveWrite = resolve })
+    invoke.mockImplementation((command: string) => command === 'write_file' ? write : Promise.resolve(undefined))
+    noteDocumentRevision('a', 1)
+    const dispatch = vi.fn()
+
+    const closing = saveAndCloseTabs([
+      { ...unsaved('a', '/docs/a.md'), options: { encoding: UTF8, lineEnding: 'lf', revision: 1 } }
+    ], dispatch)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
+    noteDocumentRevision('a', 2)
+    resolveWrite()
+    await closing
+
+    expect(dispatch).not.toHaveBeenCalledWith('mt::force-close-tabs-by-id', [['a']])
+  })
+
   it('closes only the tabs that reached disk', async() => {
     const { saveAndCloseTabs, UNSAVED_FILES_ASK_EVENT, bus } = await load()
     answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
@@ -182,6 +202,25 @@ describe('closing the window with unsaved changes', () => {
     expect(destroyWindow).not.toHaveBeenCalled()
   })
 
+  it('keeps the window open when an edit lands after the save was written', async() => {
+    const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, bus, noteDocumentRevision } = await load()
+    answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
+    let resolveWrite!: () => void
+    const write = new Promise<void>((resolve) => { resolveWrite = resolve })
+    invoke.mockImplementation((command: string) => command === 'write_file' ? write : Promise.resolve(undefined))
+    noteDocumentRevision('a', 1)
+
+    const closing = closeWindowConfirm([
+      { ...unsaved('a', '/docs/a.md'), options: { encoding: UTF8, lineEnding: 'lf', revision: 1 } }
+    ], vi.fn())
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
+    noteDocumentRevision('a', 2)
+    resolveWrite()
+
+    await closing
+    expect(destroyWindow).not.toHaveBeenCalled()
+  })
+
   it('closes once everything is written', async() => {
     const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, bus } = await load()
     answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'save')
@@ -192,8 +231,9 @@ describe('closing the window with unsaved changes', () => {
   })
 
   it('closes without writing when the user discards', async() => {
-    const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, bus } = await load()
+    const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, setBeforeDestroy, bus } = await load()
     answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'dontSave')
+    setBeforeDestroy(() => false)
 
     await closeWindowConfirm([unsaved('a', '/docs/a.md')], vi.fn())
 

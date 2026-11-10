@@ -15,6 +15,7 @@ import { t } from '@/i18n'
 import { flushStoredPreferences } from './preferences'
 import {
   askAboutUnsavedFiles,
+  isDocumentRevisionCurrent,
   saveDocument,
   type DispatchLocal,
   type UnsavedFile
@@ -38,11 +39,20 @@ let asking = false
 // snapshot: no more debounced writes, then one final write, before destroy.
 export type CloseFlushResult = 'written' | 'skipped' | 'failed'
 let beforeCloseFlush: (() => Promise<CloseFlushResult>) | null = null
+let beforeDestroyGuard: (() => boolean) | null = null
 let afterCloseFailure: (() => void) | null = null
+// Set only for the "Don't Save" branch: the user explicitly accepted losing
+// the unsaved buffers, so the final guard must not veto that close.
+let allowUnsavedDestroy = false
 
 /** Reopen a window that failed to destroy after a close was sealed. */
 export const setAfterCloseFailure = (handler: (() => void) | null): void => {
   afterCloseFailure = handler
+}
+
+/** Last synchronous check before the window is actually destroyed. */
+export const setBeforeDestroy = (guard: (() => boolean) | null): void => {
+  beforeDestroyGuard = guard
 }
 
 export const setBeforeCloseFlush = (
@@ -88,6 +98,9 @@ const flushAndDestroy = (): Promise<void> => {
     await rememberWindowState()
     const sessionResult = await flushSessionBeforeDestroy()
     if (sessionResult === 'failed') await reportSessionWriteFailure()
+    if (!allowUnsavedDestroy && beforeDestroyGuard && !beforeDestroyGuard()) {
+      throw new Error('unsaved editor changes survived the close flush')
+    }
     // A request that lands between the flush and this line would otherwise
     // destroy the window without ever seeing the destroyed flag set.
     closeConfirmed = true
@@ -207,8 +220,13 @@ const rememberWindowState = async(): Promise<void> => {
   }
 }
 
-export const closeWindow = async(): Promise<void> => {
-  await flushAndDestroy()
+export const closeWindow = async(allowUnsaved = false): Promise<void> => {
+  allowUnsavedDestroy = allowUnsaved
+  try {
+    await flushAndDestroy()
+  } finally {
+    allowUnsavedDestroy = false
+  }
 }
 
 /**
@@ -250,14 +268,17 @@ export const closeWindowConfirm = async(
 
     if (choice === 'save') {
       const written = await Promise.all(files.map((file) => saveDocument(file, dispatchLocal)))
-      if (written.some((path) => path === null)) {
+      const stale = files.some((file) =>
+        !isDocumentRevisionCurrent(file.id, file.options?.revision)
+      )
+      if (written.some((path) => path === null) || stale) {
         asking = false
         await cancelQuit()
         return
       }
     }
 
-    await closeWindow()
+    await closeWindow(choice === 'dontSave')
   } catch (err) {
     // A rejected dialog or write must not leave the window permanently
     // unclosable: the next request gets to ask again.

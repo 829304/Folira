@@ -863,7 +863,9 @@
     "encodingConversionMessage": "« {source} » sera converti en « {target} » et enregistré. Cela remplace l’encodage du fichier.",
     "encodingSaveAsOnly": "Cette demande permet uniquement d’enregistrer sous UTF-8.",
     "saveAsUtf8": "Enregistrer sous UTF-8",
-    "convertAndSave": "Convertir et enregistrer"
+    "convertAndSave": "Convertir et enregistrer",
+    "saveConflict": "Le fichier a changé sur le disque pendant l’enregistrement. Rien n’a été écrasé.",
+    "saveAsSamePath": "Choisissez un autre chemin pour conserver le fichier d’origine."
   },
   "error": {
     "configSchemaViolation": "Violation du schéma de configuration",

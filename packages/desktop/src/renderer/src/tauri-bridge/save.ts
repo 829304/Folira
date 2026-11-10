@@ -13,6 +13,7 @@ import pathe from 'pathe'
 
 import bus from '@/bus'
 import { getEncodingName } from 'common/encoding'
+import { t } from '@/i18n'
 import { trackOpenFile, untrackOpenFile } from './open-files'
 
 export interface SaveEncoding {
@@ -25,6 +26,10 @@ export interface SaveOptions {
   lineEnding?: string
   adjustLineEndingOnSave?: boolean
   trimTrailingNewline?: number
+  /** In-memory document revision captured when the save request was built. */
+  revision?: number
+  /** Path/encoding/save-option revision captured with the request. */
+  stateRevision?: number
 }
 
 export interface UnsavedFile {
@@ -34,6 +39,85 @@ export interface UnsavedFile {
   markdown: string
   options?: SaveOptions
   defaultPath?: string
+}
+
+const documentRevisions = new Map<string, number>()
+
+/** Record the current edit revision for a tab. */
+export const noteDocumentRevision = (id: string, revision: number): void => {
+  documentRevisions.set(id, revision)
+}
+
+export const currentDocumentRevision = (id: string): number =>
+  documentRevisions.get(id) ?? 0
+
+const documentStateRevisions = new Map<string, number>()
+
+export const noteDocumentStateRevision = (id: string, revision: number): void => {
+  documentStateRevisions.set(id, revision)
+}
+
+export const currentDocumentStateRevision = (id: string): number =>
+  documentStateRevisions.get(id) ?? 0
+
+export const isDocumentStateCurrent = (id: string, revision?: number): boolean =>
+  revision === undefined || currentDocumentStateRevision(id) === revision
+
+/** A receipt only represents the document if no edit landed after its snapshot. */
+export const isDocumentRevisionCurrent = (id: string, revision?: number): boolean =>
+  revision === undefined || currentDocumentRevision(id) === revision
+
+interface FileVersion {
+  mtimeMs: number
+  size: number
+}
+
+const readFileVersion = async(pathname: string): Promise<FileVersion | null> => {
+  try {
+    const stat = (await invoke('stat', { path: pathname })) as {
+      mtimeMs?: unknown
+      size?: unknown
+    }
+    if (typeof stat?.mtimeMs !== 'number' || typeof stat?.size !== 'number') return null
+    return { mtimeMs: stat.mtimeMs, size: stat.size }
+  } catch {
+    return null
+  }
+}
+
+const sameFileVersion = (a: FileVersion, b: FileVersion | null): boolean =>
+  !!b && a.mtimeMs === b.mtimeMs && a.size === b.size
+
+const reportExternalConflict = async(
+  id: string,
+  pathname: string,
+  options: SaveOptions | undefined,
+  dispatchLocal: DispatchLocal
+): Promise<void> => {
+  try {
+    const fresh = (await invoke('read_markdown_file', {
+      path: pathname,
+      preferredEol: options?.lineEnding === 'crlf' ? 'crlf' : 'lf',
+      autoNormalizeLineEndings: false
+    })) as { markdown?: unknown } | undefined
+    if (fresh && typeof fresh.markdown === 'string') {
+      dispatchLocal('mt::update-file', [
+        { type: 'change', change: { pathname, data: fresh } }
+      ])
+      return
+    }
+  } catch (err) {
+    console.warn('[tauri-bridge] cannot reload the externally changed file:', err)
+  }
+  dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
+}
+
+const isSameSavePath = (a: string, b: string): boolean => {
+  const utils = (window as unknown as {
+    fileUtils?: { isSamePathSync?: (left: string, right: string) => boolean }
+  }).fileUtils
+  if (utils?.isSamePathSync) return utils.isSamePathSync(a, b)
+  return pathe.normalize(a) === pathe.normalize(b)
 }
 
 /** Emit a push event onto the bridge's local bus (index.ts owns the bus). */
@@ -172,6 +256,14 @@ const saveDocumentNow = async(
 ): Promise<string | null> => {
   const { id, pathname, markdown, options } = file
   const needsConversion = !isUtf8Encoding(options?.encoding)
+  const startRevision = options?.revision ?? currentDocumentRevision(id)
+  const startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)
+  // A queued request superseded by a newer save path/encoding is simply stale;
+  // do not mark the already-saved tab dirty with a failure notification.
+  if (!isDocumentStateCurrent(id, startStateRevision)) return null
+  const sourceVersion = needsConversion && pathname && !forceDialog
+    ? await readFileVersion(pathname)
+    : null
   let overwrite = !!pathname && !forceDialog
   let filePath = overwrite ? pathname : null
 
@@ -204,6 +296,25 @@ const saveDocumentNow = async(
     if (!filePath) return null
   }
 
+  if (!isDocumentStateCurrent(id, startStateRevision)) return null
+  if (!isDocumentRevisionCurrent(id, startRevision)) {
+    dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
+    return null
+  }
+
+  if (needsConversion && !overwrite && pathname && filePath && isSameSavePath(filePath, pathname)) {
+    dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveAsSamePath')])
+    return null
+  }
+
+  if (needsConversion && overwrite && pathname) {
+    const latestVersion = await readFileVersion(pathname)
+    if (!sourceVersion || !sameFileVersion(sourceVersion, latestVersion)) {
+      await reportExternalConflict(id, pathname, options, dispatchLocal)
+      return null
+    }
+  }
+
   const writeOptions = needsConversion
     ? { ...options, encoding: { encoding: 'utf8', isBom: false } }
     : options
@@ -214,6 +325,12 @@ const saveDocumentNow = async(
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[tauri-bridge] error while saving:', err)
     dispatchLocal('mt::tab-save-failure', [id, msg])
+    return null
+  }
+
+  if (!isDocumentStateCurrent(id, startStateRevision)) return null
+  if (!isDocumentRevisionCurrent(id, startRevision)) {
+    dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
     return null
   }
 
@@ -307,7 +424,12 @@ export const saveAndCloseTabs = async(
   }
 
   const saved = await Promise.all(
-    files.map((file) => saveDocument(file, dispatchLocal).then((path) => (path ? file.id : null)))
+    files.map(async(file) => {
+      const path = await saveDocument(file, dispatchLocal)
+      return path && isDocumentRevisionCurrent(file.id, file.options?.revision)
+        ? file.id
+        : null
+    })
   )
   dispatchLocal('mt::force-close-tabs-by-id', [saved.filter((id): id is string => !!id)])
 }
