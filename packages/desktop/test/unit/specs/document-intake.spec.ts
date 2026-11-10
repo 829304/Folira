@@ -58,6 +58,111 @@ describe('opening a project folder', () => {
     expect(dispatch.mock.calls.map(([, args]) => args[0].type)).toEqual(['addDir', 'add'])
   })
 
+  it('does not arm the watcher or replay a scan that lost the project race', async() => {
+    const bridge = await project()
+    let releaseScan!: (value: unknown) => void
+    invoke.mockImplementation((command: string) =>
+      command === 'scan_project'
+        ? new Promise((resolve) => { releaseScan = resolve })
+        : undefined
+    )
+    let current = true
+    const dispatch = vi.fn()
+    const running = bridge.loadProjectTree(root, dispatch, { isCurrent: () => current })
+
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('scan_project', expect.anything()))
+    current = false
+    releaseScan([folder, file])
+
+    await expect(running).resolves.toBe(false)
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(['scan_project'])
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('guards the normal folder-open path through the active project path', async() => {
+    const bridge = await project()
+    let releaseScan!: (value: unknown) => void
+    invoke.mockImplementation((command: string) =>
+      command === 'scan_project'
+        ? new Promise((resolve) => { releaseScan = resolve })
+        : Promise.resolve(undefined)
+    )
+    const dispatch = vi.fn()
+    const running = bridge.loadProjectTree(root, dispatch)
+
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('scan_project', expect.anything()))
+    bridge.noteActiveProject('/another-project')
+    releaseScan([folder, file])
+
+    await expect(running).resolves.toBe(false)
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(['scan_project'])
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it('lets only the latest ordinary folder scan arm the watcher', async() => {
+    const bridge = await project()
+    let releaseA!: (value: unknown) => void
+    invoke.mockImplementation((command: string, args: { path?: string }) => {
+      if (command !== 'scan_project') return Promise.resolve(undefined)
+      if (args.path === '/A') return new Promise((resolve) => { releaseA = resolve })
+      return Promise.resolve([folder, file])
+    })
+    const dispatch = vi.fn()
+    const a = bridge.loadProjectTree('/A', dispatch)
+    const b = bridge.loadProjectTree('/B', dispatch)
+
+    await expect(b).resolves.toBe(true)
+    releaseA([folder, file])
+    await expect(a).resolves.toBe(false)
+
+    expect(invoke.mock.calls.filter(([name]) => name === 'watch_project')).toEqual([
+      ['watch_project', { path: '/B', exclusions: [] }]
+    ])
+    expect(dispatch).toHaveBeenCalled()
+  })
+
+  it('lets a later scan of the same path invalidate the earlier one', async() => {
+    const bridge = await project()
+    let releaseFirst!: (value: unknown) => void
+    let scans = 0
+    invoke.mockImplementation((command: string) => {
+      if (command !== 'scan_project') return Promise.resolve(undefined)
+      scans += 1
+      if (scans === 1) return new Promise((resolve) => { releaseFirst = resolve })
+      return Promise.resolve([folder, file])
+    })
+    const dispatch = vi.fn()
+    const first = bridge.loadProjectTree(root, dispatch)
+    const second = bridge.loadProjectTree(root, dispatch)
+
+    await expect(second).resolves.toBe(true)
+    releaseFirst([folder, file])
+    await expect(first).resolves.toBe(false)
+
+    expect(invoke.mock.calls.filter(([name]) => name === 'watch_project')).toHaveLength(1)
+    expect(dispatch).toHaveBeenCalled()
+  })
+
+  it('suppresses a stale scan failure instead of notifying', async() => {
+    const bridge = await project()
+    let rejectScan!: (err: unknown) => void
+    invoke.mockImplementation((command: string) =>
+      command === 'scan_project'
+        ? new Promise((_resolve, reject) => { rejectScan = reject })
+        : Promise.resolve(undefined)
+    )
+    const dispatch = vi.fn()
+    const running = bridge.loadProjectTree(root, dispatch)
+
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('scan_project', expect.anything()))
+    bridge.noteActiveProject('/another-project')
+    rejectScan(new Error('permission denied'))
+
+    await expect(running).resolves.toBe(false)
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(['scan_project'])
+  })
+
   it('a cancelled folder picker keeps the current project intact', async() => {
     const bridge = await project()
     const dispatch = vi.fn()

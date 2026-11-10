@@ -9,8 +9,9 @@ import notice from '../services/notification'
 import { t } from '../i18n'
 import { getFileStateFromData } from './help'
 import { useLayoutStore } from './layout'
+import { noteActiveProject } from '@/tauri-bridge/project'
 import { useEditorStore } from './editor'
-import { debouncedSendBufferedState } from './bufferedState'
+import { debouncedSendBufferedState, noteUserSessionChange } from './bufferedState'
 import type { TreeNode } from '../components/sideBar/types'
 import type { FileChangeDetail } from '@shared/types/files'
 
@@ -106,6 +107,7 @@ export const useProjectStore = defineStore('project', () => {
     if (!tree) return
 
     projectTree.value = tree
+    noteActiveProject(pathname)
 
     const layout = {
       rightColumn: 'files',
@@ -122,6 +124,7 @@ export const useProjectStore = defineStore('project', () => {
     pendingTreeEvents.value = []
 
     if (scheduleBufferUpdate) {
+      noteUserSessionChange()
       debouncedSendBufferedState()
     }
   }
@@ -140,6 +143,7 @@ export const useProjectStore = defineStore('project', () => {
     } else {
       projectTree.value = null
       pendingTreeEvents.value = []
+      noteActiveProject(null)
     }
   }
 

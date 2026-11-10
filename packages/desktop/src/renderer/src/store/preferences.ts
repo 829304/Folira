@@ -8,7 +8,13 @@ import { rememberStoredPreferences, rememberStoredUserData } from '../tauri-brid
 // narrow casts on consumers that read raw values from disk.
 export type EndOfLine = 'default' | 'lf' | 'crlf'
 export type TitleBarStyle = 'custom' | 'native'
-export type StartUpAction = 'restoreAll' | 'lastSession' | 'blank'
+export type StartUpAction =
+  | 'restoreAll'
+  | 'openLastFolder'
+  | 'folder'
+  | 'blank'
+  // Retired UI value kept so preferences written by older builds still load.
+  | 'lastSession'
 export type TextDirection = 'ltr' | 'rtl'
 export type BulletListMarker = '*' | '+' | '-'
 export type OrderListDelimiter = '.' | ')'

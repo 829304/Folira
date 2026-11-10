@@ -20,27 +20,26 @@ import { readFileSync } from 'fs'
 import { resolve } from 'path'
 
 const STORE = resolve(__dirname, '../../../src/renderer/src/store/editor.ts')
+const APP = resolve(__dirname, '../../../src/renderer/src/pages/app.vue')
 
 describe('the file drawer on launch', () => {
   const source = readFileSync(STORE, 'utf-8')
+  const app = readFileSync(APP, 'utf-8')
 
-  /** The `isTauri()` self-bootstrap block, which is the shipping path. */
-  const selfBootstrap = (): string => {
-    const start = source.indexOf('if (isTauri()) {')
-    expect(start, 'the Tauri self-bootstrap moved').toBeGreaterThan(-1)
-    const end = source.indexOf('// Open a new tab, optionally with content.', start)
-
-    return source.slice(start, end)
-  }
-
-  it('is asked for by the self-bootstrap', () => {
-    expect(selfBootstrap()).toMatch(/sideBarVisibility:\s*true/)
+  it('is asked for by the Tauri window bootstrap', () => {
+    // The Tauri self-bootstrap moved out of the store when session loading was
+    // split from window initialization; the app now states the drawer flag.
+    expect(app).toMatch(/sideBarVisibility:\s*true/)
   })
 
   it('reaches the layout store from there', () => {
     // `bootstrapEditor` is the only consumer of that flag, and this is the
     // assignment that turns it into the visible drawer.
     expect(source).toMatch(/showSideBar:\s*!!sideBarVisibility/)
+  })
+
+  it('does not persist the provisional startup visibility', () => {
+    expect(source).toMatch(/persistSideBarPreference:\s*false/)
   })
 
   it('is not merely the store default, which is closed', () => {

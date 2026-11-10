@@ -178,14 +178,17 @@ describe('closing a window', () => {
   it('pulls the queue only after every listener is registered', () => {
     // A pull before `mt::open-new-tab` is registered would dispatch into
     // nothing and drop the documents the queue was holding, so the pull sits
-    // next to the startup mark that says exactly that.
+    // next to the startup mark that says exactly that. The queue itself lives
+    // in openRequests now; the editor only hands it the pending batch.
     const app = read('src/renderer/src/pages/app.vue')
+    const requests = read('src/renderer/src/store/openRequests.ts')
     const marked = app.indexOf("markStartup('listeners registered')")
     const pull = app.indexOf('editorStore.OPEN_QUEUED_FILES()', marked)
     expect(marked).toBeGreaterThan(-1)
     expect(pull).toBeGreaterThan(marked)
-    expect(editorStore).toContain('takePendingOpenFiles')
+    expect(requests).toContain('takePendingOpenFiles')
     expect(editorStore).toContain("on('mt::pending-open'")
+    expect(editorStore).toContain('enqueuePendingOpenFiles')
   })
 
   it('hands the startup files out once and only to the editor', () => {

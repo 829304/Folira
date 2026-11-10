@@ -16,6 +16,14 @@ import { getStoredPreference } from './preferences'
 import { notifyFailure, pathAndReason } from './notify'
 import type { DispatchLocal } from './save'
 
+let activeProjectPathname = ''
+let projectScanRequest = 0
+
+/** Record the project the renderer currently has open. */
+export const noteActiveProject = (pathname: string | null | undefined): void => {
+  activeProjectPathname = pathname || ''
+}
+
 interface ProjectEntry {
   pathname: string
   name: string
@@ -45,13 +53,36 @@ export const askForOpenProject = async(dispatchLocal: DispatchLocal): Promise<vo
  * emitting a child before its parent would leave the parent without the
  * metadata the sidebar sorts on.
  */
+export interface LoadProjectTreeOptions {
+  /** Startup restore aggregates scan failures instead of notifying per folder. */
+  silent?: boolean
+  /**
+   * Whether this scan still owns the current project. Checked after the scan
+   * and before arming the watcher, so a slow old scan cannot take the watcher
+   * back from a project the user opened meanwhile.
+   */
+  isCurrent?: () => boolean
+}
+
 export const loadProjectTree = async(
   pathname: string,
-  dispatchLocal: DispatchLocal
-): Promise<void> => {
+  dispatchLocal: DispatchLocal,
+  { silent = false, isCurrent }: LoadProjectTreeOptions = {}
+): Promise<boolean> => {
   // The tree honours the user's exclusion globs, and the scan and the watch
   // have to be told the same list or the watcher would add back what the scan
   // left out.
+  // Every new scan supersedes older ones, even when they share a path. This
+  // is independent of the project store's listener order.
+  const requestId = ++projectScanRequest
+  // The shell can receive an open event before the project store listener has
+  // recorded it. The latest scan request owns the active project path.
+  activeProjectPathname = pathname
+  const stillCurrent = (): boolean =>
+    requestId === projectScanRequest &&
+    activeProjectPathname === pathname &&
+    (!isCurrent || isCurrent())
+
   const stored = await getStoredPreference('treePathExcludePatterns')
   const exclusions = Array.isArray(stored) ? stored.map(String) : []
 
@@ -59,13 +90,18 @@ export const loadProjectTree = async(
   try {
     entries = (await invoke('scan_project', { path: pathname, exclusions })) as ProjectEntry[]
   } catch (err) {
+    if (!stillCurrent()) return false
     console.error(`[tauri-bridge] cannot scan ${pathname}:`, err)
     // The user picked this folder in a dialog and is watching for a tree. A
     // directory that cannot be read — permissions, a network share that went
     // away — otherwise leaves the sidebar exactly as it was.
-    notifyFailure(dispatchLocal, 'notifications.openFolderFailedTitle', pathAndReason(pathname, err))
-    return
+    if (!silent) {
+      notifyFailure(dispatchLocal, 'notifications.openFolderFailedTitle', pathAndReason(pathname, err))
+    }
+    return false
   }
+
+  if (!stillCurrent()) return false
 
   // Watch before replaying, so a file created during the replay is not missed.
   invoke('watch_project', { path: pathname, exclusions }).catch((err) =>
@@ -109,4 +145,5 @@ export const loadProjectTree = async(
       ])
     }
   }
+  return true
 }

@@ -11,6 +11,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
+import { t } from '@/i18n'
 import { flushStoredPreferences } from './preferences'
 import {
   askAboutUnsavedFiles,
@@ -33,6 +34,50 @@ let closing: Promise<void> | null = null
 // second save dialog on top of the unanswered one.
 let asking = false
 
+// The editor registers this after its stores exist. It seals the session
+// snapshot: no more debounced writes, then one final write, before destroy.
+export type CloseFlushResult = 'written' | 'skipped' | 'failed'
+let beforeCloseFlush: (() => Promise<CloseFlushResult>) | null = null
+let afterCloseFailure: (() => void) | null = null
+
+/** Reopen a window that failed to destroy after a close was sealed. */
+export const setAfterCloseFailure = (handler: (() => void) | null): void => {
+  afterCloseFailure = handler
+}
+
+export const setBeforeCloseFlush = (
+  flush: (() => Promise<CloseFlushResult>) | null
+): void => {
+  beforeCloseFlush = flush
+}
+
+const flushSessionBeforeDestroy = async(): Promise<CloseFlushResult> => {
+  if (!beforeCloseFlush) return 'skipped'
+  try {
+    return await beforeCloseFlush()
+  } catch (err) {
+    console.warn('[tauri-bridge] cannot flush the session snapshot:', err)
+    return 'failed'
+  }
+}
+
+/**
+ * A failed final write is worth pausing for. A toast can be mounted and vanish
+ * with the window before it is read; a native dialog is both visible and
+ * outside the notification service's unresolved-promise path.
+ */
+const reportSessionWriteFailure = async(): Promise<void> => {
+  try {
+    const { message } = await import('@tauri-apps/plugin-dialog')
+    await message(t('notifications.sessionSaveFailedMessage'), {
+      title: t('notifications.sessionSaveFailedTitle'),
+      kind: 'warning'
+    })
+  } catch (err) {
+    console.warn('[tauri-bridge] cannot show the session write failure:', err)
+  }
+}
+
 const flushAndDestroy = (): Promise<void> => {
   closing ??= (async() => {
     // The file watchers stay: they live in Rust and are dropped when the window
@@ -41,6 +86,8 @@ const flushAndDestroy = (): Promise<void> => {
     // external edits, and would drop a reload already on its way.
     await writePendingPreferences()
     await rememberWindowState()
+    const sessionResult = await flushSessionBeforeDestroy()
+    if (sessionResult === 'failed') await reportSessionWriteFailure()
     // A request that lands between the flush and this line would otherwise
     // destroy the window without ever seeing the destroyed flag set.
     closeConfirmed = true
@@ -53,6 +100,11 @@ const flushAndDestroy = (): Promise<void> => {
     closing = null
     asking = false
     closeConfirmed = false
+    try {
+      afterCloseFailure?.()
+    } catch (hookError) {
+      console.warn('[tauri-bridge] cannot recover the session after a failed close:', hookError)
+    }
     await cancelQuit()
     throw err
   })

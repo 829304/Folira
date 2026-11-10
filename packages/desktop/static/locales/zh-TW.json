@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "意外的渲染程序錯誤"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "部分項目無法恢復",
+    "sessionRestorePartialMessage": "有 {count} 個項目無法恢復：{paths}",
+    "sessionSaveFailedTitle": "無法儲存工作階段",
+    "sessionSaveFailedMessage": "已保留上一份工作階段快照，但本次工作階段下次可能無法恢復。",
     "defaultMessage": "預設訊息",
     "defaultTitle": "通知",
     "fileReadFailedTitle": "無法讀取檔案",

@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "Unexpected renderer process error"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "Some items could not be restored",
+    "sessionRestorePartialMessage": "{count} item(s) could not be restored: {paths}",
+    "sessionSaveFailedTitle": "Session could not be saved",
+    "sessionSaveFailedMessage": "The previous session snapshot was kept, but this session may not be restored next time.",
     "defaultMessage": "Default message",
     "defaultTitle": "Notification",
     "fileReadFailedTitle": "Cannot read file",

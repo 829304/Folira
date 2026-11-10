@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "Unerwarteter Renderer-Prozess-Fehler"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "Einige Elemente konnten nicht wiederhergestellt werden",
+    "sessionRestorePartialMessage": "{count} Element(e) konnten nicht wiederhergestellt werden: {paths}",
+    "sessionSaveFailedTitle": "Sitzung konnte nicht gespeichert werden",
+    "sessionSaveFailedMessage": "Der vorherige Sitzungsstand wurde beibehalten, aber diese Sitzung wird beim nächsten Mal möglicherweise nicht wiederhergestellt.",
     "defaultMessage": "Standardnachricht",
     "defaultTitle": "Benachrichtigung",
     "fileReadFailedTitle": "Datei kann nicht gelesen werden",

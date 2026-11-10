@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "예상치 못한 렌더러 프로세스 오류"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "일부 항목을 복원할 수 없습니다",
+    "sessionRestorePartialMessage": "{count}개 항목을 복원할 수 없습니다: {paths}",
+    "sessionSaveFailedTitle": "세션을 저장할 수 없습니다",
+    "sessionSaveFailedMessage": "이전 세션 스냅샷은 유지되었지만 다음에 이 세션이 복원되지 않을 수 있습니다.",
     "defaultMessage": "기본 메시지",
     "defaultTitle": "알림",
     "fileReadFailedTitle": "파일을 읽을 수 없습니다",

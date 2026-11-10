@@ -2,7 +2,6 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import bus from '../bus'
 import { usePreferencesStore } from './preferences'
-import { debouncedSendBufferedState } from './bufferedState'
 
 interface LayoutPartial {
   rightColumn?: string
@@ -13,6 +12,8 @@ interface LayoutPartial {
 
 interface SetLayoutOptions {
   scheduleBufferUpdate?: boolean
+  /** Startup may show the drawer without rewriting the stored preference. */
+  persistSideBarPreference?: boolean
 }
 
 const normalizeSideBarWidth = (width: unknown): number => {
@@ -63,7 +64,7 @@ export const useLayoutStore = defineStore('layout', () => {
 
   function SET_LAYOUT(
     layout: LayoutPartial,
-    { scheduleBufferUpdate = true }: SetLayoutOptions = {}
+    { persistSideBarPreference = true }: SetLayoutOptions = {}
   ): void {
     if (layout.showSideBar !== undefined) {
       const { windowId } = window.marktext?.env ?? {}
@@ -73,10 +74,12 @@ export const useLayoutStore = defineStore('layout', () => {
         !!layout.showSideBar
       )
       const preferencesStore = usePreferencesStore()
-      preferencesStore.SET_SINGLE_PREFERENCE({
-        type: 'sideBarVisibility',
-        value: !!layout.showSideBar
-      })
+      if (persistSideBarPreference) {
+        preferencesStore.SET_SINGLE_PREFERENCE({
+          type: 'sideBarVisibility',
+          value: !!layout.showSideBar
+        })
+      }
     }
     // Match the pre-migration `Object.assign(this, layout)` semantics: assign
     // each known field as-is (no normalization here; SET_SIDE_BAR_WIDTH owns
@@ -85,9 +88,6 @@ export const useLayoutStore = defineStore('layout', () => {
     if (layout.showSideBar !== undefined) showSideBar.value = !!layout.showSideBar
     if (layout.showTabBar !== undefined) showTabBar.value = !!layout.showTabBar
     if (layout.sideBarWidth !== undefined) sideBarWidth.value = layout.sideBarWidth as number
-    if (scheduleBufferUpdate) {
-      debouncedSendBufferedState()
-    }
   }
 
   function CREATE_BUFFERED_STATE(): BufferedLayout | null {
@@ -126,19 +126,12 @@ export const useLayoutStore = defineStore('layout', () => {
     } else if (entryName === 'showTabBar') {
       showTabBar.value = !showTabBar.value
     }
-    debouncedSendBufferedState()
   }
 
-  function SET_SIDE_BAR_WIDTH(
-    width: number | string,
-    { scheduleBufferUpdate = true }: SetLayoutOptions = {}
-  ): void {
+  function SET_SIDE_BAR_WIDTH(width: number | string, _options: SetLayoutOptions = {}): void {
     const normalizedWidth = normalizeSideBarWidth(width)
     localStorage.setItem('side-bar-width', String(normalizedWidth))
     sideBarWidth.value = normalizedWidth
-    if (scheduleBufferUpdate) {
-      debouncedSendBufferedState()
-    }
   }
 
   function LISTEN_FOR_LAYOUT(): void {

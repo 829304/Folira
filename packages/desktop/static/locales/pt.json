@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "Erro inesperado do processo de renderização"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "Alguns itens não puderam ser restaurados",
+    "sessionRestorePartialMessage": "{count} item(ns) não puderam ser restaurados: {paths}",
+    "sessionSaveFailedTitle": "Não foi possível salvar a sessão",
+    "sessionSaveFailedMessage": "O snapshot anterior foi mantido, mas esta sessão pode não ser restaurada na próxima vez.",
     "defaultMessage": "Mensagem padrão",
     "defaultTitle": "Notificação",
     "fileReadFailedTitle": "Não é possível ler o arquivo",

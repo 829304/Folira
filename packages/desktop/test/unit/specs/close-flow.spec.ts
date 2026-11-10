@@ -30,6 +30,8 @@ async function boot(saved = false, pathname = '') {
   const handlers = new Map<string, (...args: unknown[]) => void>()
   const jobs: Promise<void>[] = []
   const bridge = await import('@/tauri-bridge/window')
+  const beforeClose = vi.fn().mockResolvedValue('written')
+  bridge.setBeforeCloseFlush(beforeClose)
   const bus = (await import('@/bus')).default
   const snapshots = vi.fn().mockResolvedValue(undefined)
   Object.assign(window, {
@@ -73,6 +75,7 @@ async function boot(saved = false, pathname = '') {
   store.tabs = [file] as unknown as typeof store.tabs
   store.currentFile = store.tabs[0]
   store.LISTEN_FOR_CLOSE()
+  store.LISTEN_FOR_SET_PATHNAME()
   bridge.installCloseGuard(dispatch, 'editor')
   const preventDefault = vi.fn()
   const close = async() => {
@@ -80,7 +83,7 @@ async function boot(saved = false, pathname = '') {
     await vi.waitFor(() => expect(jobs).toHaveLength(1))
     await jobs[0]
   }
-  return { store, preferences, bus, close, preventDefault, snapshots, dispatched, dispatch }
+  return { store, preferences, bus, close, preventDefault, snapshots, dispatched, dispatch, beforeClose }
 }
 
 beforeEach(() => {
@@ -147,6 +150,21 @@ describe('native close through the editor store and real close bridge', () => {
     expect(destroy).not.toHaveBeenCalled()
   })
 
+  it('seals the final snapshot only after save-as registers the new path', async() => {
+    const app = await boot(false, '')
+    app.bus.on('unsaved-files::ask', (request) => (request as UnsavedFilesRequest).respond('save'))
+    app.beforeClose.mockImplementation(async() => {
+      expect(app.store.currentFile?.pathname).toBe('/docs/new.md')
+      return 'written'
+    })
+
+    await app.close()
+
+    expect(saveDialog).toHaveBeenCalledOnce()
+    expect(app.beforeClose).toHaveBeenCalledOnce()
+    expect(destroy).toHaveBeenCalledOnce()
+  })
+
   it('closes the window without writing when the answer is dontSave', async() => {
     const app = await boot(false, '/docs/a.md')
     app.bus.on('unsaved-files::ask', (request) => (request as UnsavedFilesRequest).respond('dontSave'))
@@ -173,6 +191,6 @@ describe('native close through the editor store and real close bridge', () => {
     await app.close()
     expect(ask).not.toHaveBeenCalled()
     expect(destroy).toHaveBeenCalledOnce()
-    expect(app.snapshots).toHaveBeenCalledWith('update-buffer-state', expect.anything())
+    expect(app.beforeClose).toHaveBeenCalledOnce()
   })
 })

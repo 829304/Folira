@@ -442,7 +442,7 @@ const adaptSelectionChange = (changes: MuyaChange) => {
 }
 
 // Build a JSON-serializable cursor from the engine selection (drop the live
-// block references so it survives the buffered-state round-trip). `setCursor`
+// block references so it survives the buffered-state round-trip). `setSelection`
 // re-resolves the target blocks from `anchorPath`/`focusPath`.
 const serializeCursor = (
   selection: {

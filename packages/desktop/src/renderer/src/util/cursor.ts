@@ -23,19 +23,64 @@ export const isIndexCursor = (cursor: unknown): cursor is IndexCursor => {
 }
 
 interface CursorEditor {
-  setCursor: (cursor: unknown) => void
+  setSelection?: (selection: unknown) => boolean
+  setCursor?: (cursor: unknown) => void
   setCursorByOffset: (cursor: IndexCursor) => boolean
+}
+
+interface BlockCursor {
+  anchor?: { offset?: unknown } | null
+  focus?: { offset?: unknown } | null
+  anchorPath?: unknown
+  focusPath?: unknown
+}
+
+const isBlockCursor = (cursor: unknown): cursor is BlockCursor =>
+  !!cursor &&
+  typeof cursor === 'object' &&
+  Array.isArray((cursor as BlockCursor).anchorPath) &&
+  Array.isArray((cursor as BlockCursor).focusPath)
+
+const toTextSelection = (cursor: BlockCursor): {
+  kind: 'text'
+  anchor: { path: Array<string | number>; offset: number }
+  focus: { path: Array<string | number>; offset: number }
+} | null => {
+  const anchorOffset = cursor.anchor?.offset
+  const focusOffset = cursor.focus?.offset
+  if (
+    typeof anchorOffset !== 'number' ||
+    typeof focusOffset !== 'number' ||
+    !Number.isInteger(anchorOffset) ||
+    !Number.isInteger(focusOffset)
+  ) {
+    return null
+  }
+  return {
+    kind: 'text',
+    anchor: { path: cursor.anchorPath as Array<string | number>, offset: anchorOffset },
+    focus: { path: cursor.focusPath as Array<string | number>, offset: focusOffset }
+  }
 }
 
 // Restore a persisted caret onto the live editor, picking the right engine API
 // for the cursor's shape. An index cursor (`{ line, ch }`) must go through
-// `setCursorByOffset`, which resolves the offsets against the block tree;
-// `setCursor` only understands block-key cursors (`{ offset, anchorPath }`) and
-// silently no-ops on a `{ line, ch }` cursor.
+// `setCursorByOffset`; a block-key cursor is a serialized text selection and
+// goes through `setSelection`. The current Muya engine has no `setCursor`;
+// keeping the legacy fallback only covers older host mocks.
 export const applyCursor = (editor: CursorEditor, cursor: unknown): void => {
   if (isIndexCursor(cursor)) {
     editor.setCursorByOffset(cursor)
-  } else if (cursor) {
-    editor.setCursor(cursor)
+    return
   }
+  if (!cursor) return
+
+  if (isBlockCursor(cursor) && editor.setSelection) {
+    const selection = toTextSelection(cursor)
+    if (selection) {
+      editor.setSelection(selection)
+      return
+    }
+  }
+  editor.setCursor?.(cursor)
 }

@@ -186,6 +186,9 @@ declare global {
     fonts: FontsAPI
     process: ProcessShim
     rgPath: string
+    // One-shot launch state installed by the Tauri bridge before Vue mounts.
+    __MT_INITIAL_PATHS__?: string[]
+    __MT_RESTORE_SESSION__?: boolean
     // Set by the legacy editor store at runtime; consumed by muya internals.
     DIRNAME: string
     marktext?: {

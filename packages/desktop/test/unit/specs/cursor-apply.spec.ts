@@ -3,7 +3,7 @@ import { applyCursor, isIndexCursor } from '@/util/cursor'
 
 describe('applyCursor', () => {
   const makeEditor = () => ({
-    setCursor: vi.fn(),
+    setSelection: vi.fn(() => true),
     setCursorByOffset: vi.fn(() => true)
   })
 
@@ -14,10 +14,10 @@ describe('applyCursor', () => {
     applyCursor(editor, cursor)
 
     expect(editor.setCursorByOffset).toHaveBeenCalledWith(cursor)
-    expect(editor.setCursor).not.toHaveBeenCalled()
+    expect(editor.setSelection).not.toHaveBeenCalled()
   })
 
-  it('routes a block-key cursor to setCursor', () => {
+  it('routes a block-key cursor to setSelection', () => {
     const editor = makeEditor()
     const cursor = {
       anchor: { offset: 1 },
@@ -28,8 +28,25 @@ describe('applyCursor', () => {
 
     applyCursor(editor, cursor)
 
-    expect(editor.setCursor).toHaveBeenCalledWith(cursor)
+    expect(editor.setSelection).toHaveBeenCalledWith({
+      kind: 'text',
+      anchor: { path: ['p', 0], offset: 1 },
+      focus: { path: ['p', 0], offset: 4 }
+    })
     expect(editor.setCursorByOffset).not.toHaveBeenCalled()
+  })
+
+  it('never calls the removed setCursor when setSelection is available', () => {
+    const editor = { ...makeEditor(), setCursor: vi.fn() }
+    applyCursor(editor, {
+      anchor: { offset: 1 },
+      focus: { offset: 1 },
+      anchorPath: ['p', 0],
+      focusPath: ['p', 0]
+    })
+
+    expect(editor.setSelection).toHaveBeenCalledOnce()
+    expect(editor.setCursor).not.toHaveBeenCalled()
   })
 
   it('does nothing for a null cursor', () => {
@@ -37,7 +54,7 @@ describe('applyCursor', () => {
 
     applyCursor(editor, null)
 
-    expect(editor.setCursor).not.toHaveBeenCalled()
+    expect(editor.setSelection).not.toHaveBeenCalled()
     expect(editor.setCursorByOffset).not.toHaveBeenCalled()
   })
 })

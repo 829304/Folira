@@ -147,7 +147,8 @@ export interface BootstrapEditorConfig {
    * `mt::new-tab-with-content`); empty when no seed content was supplied.
    */
   markdownList: string[]
-  lineEnding: LineEnding
+  /** Optional in Tauri: the stored preference wins once it has loaded. */
+  lineEnding?: LineEnding
   sideBarVisibility: boolean
   tabBarVisibility: boolean
   sourceCodeModeEnabled: boolean

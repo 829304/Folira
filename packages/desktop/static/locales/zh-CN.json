@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "意外的渲染进程错误"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "部分项目无法恢复",
+    "sessionRestorePartialMessage": "有 {count} 个项目无法恢复：{paths}",
+    "sessionSaveFailedTitle": "无法保存会话",
+    "sessionSaveFailedMessage": "已保留上一份会话快照，但本次会话下次可能无法恢复。",
     "defaultMessage": "默认消息",
     "defaultTitle": "通知",
     "fileReadFailedTitle": "无法读取文件",

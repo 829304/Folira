@@ -61,6 +61,9 @@ import ImportModal from '@/components/import/index.vue'
 import UnsavedFilesDialog from '@/components/unsavedFilesDialog/index.vue'
 import bus from '@/bus'
 import { isTauri } from '@/tauri-bridge'
+import { setAfterCloseFailure, setBeforeCloseFlush } from '@/tauri-bridge/window'
+import { flushFinalSessionSnapshot } from '@/store/bufferedState'
+import { recoverAfterFailedClose, startStartupSession } from '@/store/startupSession'
 import { markStartup } from '@/util/startupTrace'
 import { dismissSplash } from '@/util/splash'
 import { showEditorContextMenu } from '@/contextMenu/editor'
@@ -261,7 +264,6 @@ onMounted(async () => {
   editorStore.LISTEN_WINDOW_ZOOM()
   editorStore.LISTEN_FOR_RELOAD_IMAGES()
   editorStore.LISTEN_FOR_CONTEXT_MENU()
-  editorStore.LISTEN_FOR_STATE_REPLACE()
 
   // module: notification
   notificationStore.listenForNotification()
@@ -270,8 +272,25 @@ onMounted(async () => {
   setupDragDropHandler()
   markStartup('listeners registered')
 
-  // Every listener is in place, so this is the moment a queued document can be
-  // handed to the tab machinery without a window existing yet meaning nothing.
+  // The shell is initialized before any disk read so a slow document or a
+  // network folder cannot hold the first usable frame. Session restore then
+  // runs in the background and applies its own state. v1 snapshots deliberately
+  // leave layout out, so this provisional shell layout must not overwrite the
+  // user's stored sidebar visibility.
+  editorStore.INITIALIZE_EDITOR_WINDOW({
+    addBlankTab: false,
+    markdownList: [],
+    sideBarVisibility: true,
+    tabBarVisibility: true,
+    sourceCodeModeEnabled: false
+  })
+  setBeforeCloseFlush(flushFinalSessionSnapshot)
+  setAfterCloseFailure(recoverAfterFailedClose)
+  startStartupSession().catch((err) => console.error('[session] startup failed:', err))
+
+  // Every listener is in place, so this is the moment queued documents can be
+  // handed to the tab machinery. The serial entry holds them until restore
+  // commits, so a request that arrives during restore is not lost.
   editorStore.OPEN_QUEUED_FILES()
 
   nextTick(() => {

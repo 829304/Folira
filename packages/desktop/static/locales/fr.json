@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "Erreur inattendue du processus de rendu"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "Certains éléments n’ont pas pu être restaurés",
+    "sessionRestorePartialMessage": "{count} élément(s) n’ont pas pu être restaurés : {paths}",
+    "sessionSaveFailedTitle": "Impossible d’enregistrer la session",
+    "sessionSaveFailedMessage": "L’instantané précédent a été conservé, mais cette session pourrait ne pas être restaurée la prochaine fois.",
     "defaultMessage": "Message par défaut",
     "defaultTitle": "Notification",
     "fileReadFailedTitle": "Impossible de lire le fichier",

@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "予期しないレンダラープロセスエラー"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "一部の項目を復元できませんでした",
+    "sessionRestorePartialMessage": "{count} 件の項目を復元できませんでした: {paths}",
+    "sessionSaveFailedTitle": "セッションを保存できませんでした",
+    "sessionSaveFailedMessage": "以前のセッションのスナップショットは保持されましたが、次回このセッションが復元されない可能性があります。",
     "defaultMessage": "デフォルトメッセージ",
     "defaultTitle": "通知",
     "fileReadFailedTitle": "ファイルを読み込めません",

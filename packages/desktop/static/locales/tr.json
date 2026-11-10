@@ -873,6 +873,10 @@
     "unexpectedRendererProcess": "Beklenmeyen işleyici işlem hatası"
   },
   "notifications": {
+    "sessionRestorePartialTitle": "Bazı öğeler geri yüklenemedi",
+    "sessionRestorePartialMessage": "{count} öğe geri yüklenemedi: {paths}",
+    "sessionSaveFailedTitle": "Oturum kaydedilemedi",
+    "sessionSaveFailedMessage": "Önceki oturum anlık görüntüsü korundu, ancak bu oturum bir sonraki açılışta geri yüklenemeyebilir.",
     "defaultMessage": "Varsayılan mesaj",
     "defaultTitle": "Bildirim",
     "fileReadFailedTitle": "Dosya okunamıyor",

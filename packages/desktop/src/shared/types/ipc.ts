@@ -30,7 +30,6 @@ import type {
   FileChangeDetail,
   UnsavedFile
 } from './files'
-import type { BufferedState as BufferedStateType } from './bufferedState'
 import type { MenuTemplate, MenuPopupPosition } from './menu'
 
 // =================================================================
@@ -80,8 +79,8 @@ export interface IpcInvokeChannels {
   'mt::uploader::upload': { args: [req: unknown]; ret: unknown }
   'mt::win::is-fullscreen': { args: []; ret: boolean }
   'mt::win::is-maximized': { args: []; ret: boolean }
-  // Main derives the BrowserWindow via BrowserWindow.fromWebContents(e.sender);
-  // no need to pass windowId. Payload is the editor+project+layout snapshot.
+  // The editor no longer calls this; it is kept as a typed channel for
+  // compatibility. The Tauri bridge persists the small session snapshot.
   'update-buffer-state': { args: [payload: unknown]; ret: void }
 }
 
@@ -243,7 +242,6 @@ export interface IpcMainEventChannels {
   'mt::force-close-tabs-by-id': [tabIds: string[]]
   'mt::invalidate-image-cache': []
   'mt::keybindings-response': [bindings: unknown]
-  'mt::load-state': [state: BufferedStateType]
   'mt::menu::click': [menuId: string]
   'mt::menu::closed': []
   'mt::new-untitled-tab': [selected?: boolean, markdown?: string]
@@ -327,6 +325,10 @@ export interface BootInfo {
   // Paths to open after the renderer has installed its listeners. Resolved by
   // the Tauri backend and absent under Electron.
   initialPaths?: string[]
+  // True only for the first editor boot_info in this process. A rebuilt editor
+  // still gets its pending-open requests, but must not restore the snapshot a
+  // second time.
+  restoreSession?: boolean
   // OS UI language resolved to an available locale (e.g. 'zh-CN'). Tauri only.
   locale?: string
 }

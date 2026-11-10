@@ -32,6 +32,10 @@ pub struct BootInfo {
     markdown_inclusions: Vec<String>,
     /// Paths to open after the renderer has installed its listeners.
     initial_paths: Vec<String>,
+    /// True for the first editor window of this process, so the renderer knows
+    /// whether it may restore the previous session. Always false for the
+    /// settings window, which never restores anything.
+    restore_session: bool,
     /// OS UI language resolved to an available locale (e.g. "zh-CN"), so the
     /// renderer loads the matching translations.
     locale: String,
@@ -52,16 +56,17 @@ fn pending_open() -> &'static Mutex<Vec<String>> {
 
 /// Queue the files another launch named. The renderer is told they are there,
 /// but the queue is the record: the event is only a nudge.
+///
+/// Repeats are kept. `folira A.md A.md` is one explicit request naming the file
+/// twice, and the renderer already reuses an open tab instead of opening a
+/// second one; dropping the repeat here would decide that for it, and would make
+/// the delivered order differ from the order the user typed.
 pub fn queue_open_files(paths: Vec<String>) {
     if paths.is_empty() {
         return;
     }
     if let Ok(mut pending) = pending_open().lock() {
-        for path in paths {
-            if !pending.contains(&path) {
-                pending.push(path);
-            }
-        }
+        pending.extend(paths);
     }
 }
 
@@ -104,6 +109,34 @@ fn take_once(slot: &Mutex<Option<Vec<String>>>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Whether the editor window may restore the previous session: true for the
+/// first editor window of this process, false for every later ask.
+///
+/// The editor window can be rebuilt while the process stays alive (the settings
+/// window keeps it running), and each rebuild asks for boot info again. Session
+/// restore is a cold-start action, so the first editor window spends the
+/// permission and later rebuilds get `false`. The settings window never restores
+/// anything and must not spend the editor's turn, so it is answered without
+/// touching the slot.
+fn restore_session_taken() -> &'static Mutex<bool> {
+    static TAKEN: OnceLock<Mutex<bool>> = OnceLock::new();
+    TAKEN.get_or_init(|| Mutex::new(false))
+}
+
+fn take_restore_session(is_editor: bool) -> bool {
+    if !is_editor {
+        return false;
+    }
+    restore_session_taken()
+        .lock()
+        .map(|mut taken| {
+            let first = !*taken;
+            *taken = true;
+            first
+        })
+        .unwrap_or(false)
+}
+
 /// The argument scan itself, over an arbitrary argument list.
 ///
 /// A second launch is funnelled into the running instance rather than starting
@@ -113,20 +146,24 @@ fn take_once(slot: &Mutex<Option<Vec<String>>>) -> Vec<String> {
 /// open that folder's `note.md`, not the one beside the running instance, so
 /// the caller passes the directory to resolve against. Paths come back absolute
 /// for the same reason — the renderer cannot know where the request came from.
+///
+/// Empty and dash-prefixed arguments are discarded. Every other argument is a request
+/// the user made explicitly, and whether it names an existing file, a directory
+/// or nothing at all is the renderer's call: it can open a folder, and it can
+/// tell the user a file is unreadable. Filtering by `is_file` here would swallow
+/// the folder and missing-path requests before anything could report them.
 pub fn paths_from_args(
     args: impl Iterator<Item = String>,
     cwd: Option<&std::path::Path>,
 ) -> Vec<String> {
-    args.filter(|arg| !arg.starts_with('-'))
-        .filter_map(|arg| {
+    args.filter(|arg| !arg.trim().is_empty() && !arg.starts_with('-'))
+        .map(|arg| {
             let path = std::path::Path::new(&arg);
             let resolved = match cwd {
                 Some(dir) if path.is_relative() => dir.join(path),
                 _ => path.to_path_buf(),
             };
-            resolved
-                .is_file()
-                .then(|| resolved.to_string_lossy().into_owned())
+            resolved.to_string_lossy().into_owned()
         })
         .collect()
 }
@@ -198,6 +235,10 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
     let mut versions = HashMap::new();
     versions.insert("tauri".to_string(), env!("CARGO_PKG_VERSION").to_string());
 
+    // Which window is asking decides both one-shot grants below; a missing type
+    // means the editor, because that is what the bridge sends today.
+    let is_editor = window_type.as_deref().unwrap_or("editor") == "editor";
+
     Ok(BootInfo {
         platform: node_platform(),
         arch: node_arch(),
@@ -215,7 +256,7 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
         // Auto-update lands in phase 7 (tauri-plugin-updater).
         is_updatable: false,
         markdown_inclusions: MARKDOWN_EXTENSIONS.iter().map(|s| s.to_string()).collect(),
-        initial_paths: if window_type.as_deref().unwrap_or("editor") == "editor" {
+        initial_paths: if is_editor {
             // Defer file reads until the renderer has mounted so a large startup
             // document cannot block the first usable frame. Handed out once, so
             // a rebuilt editor does not reopen this launch's files.
@@ -227,6 +268,7 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
             // would leave the editor to start blank.
             Vec::new()
         },
+        restore_session: take_restore_session(is_editor),
         locale: crate::menu::i18n::resolve_locale().to_string(),
     })
 }
@@ -266,6 +308,18 @@ mod tests {
     }
 
     #[test]
+    fn ignores_empty_arguments_instead_of_turning_them_into_the_cwd() {
+        let caller = Caller::new("empty");
+        let file = caller.file("note.md");
+        let args = vec!["".to_string(), "  ".to_string(), "note.md".to_string()]
+            .into_iter();
+        assert_eq!(
+            paths_from_args(args, Some(&caller.dir)),
+            vec![file.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
     fn resolves_a_relative_argument_against_the_directory_it_was_typed_in() {
         let launching = Caller::new("caller");
         let running = Caller::new("running");
@@ -285,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn hands_out_queued_files_once() {
+    fn hands_out_queued_files_once_in_arrival_order() {
         queue_open_files(vec![
             "a.md".to_string(),
             "b.md".to_string(),
@@ -293,8 +347,9 @@ mod tests {
         ]);
         queue_open_files(vec!["b.md".to_string(), "c.md".to_string()]);
 
+        // Repeats are the caller's request, not a duplicate to collapse.
         let first = take_pending_open_files();
-        assert_eq!(first, vec!["a.md", "b.md", "c.md"]);
+        assert_eq!(first, vec!["a.md", "b.md", "a.md", "b.md", "c.md"]);
         assert!(take_pending_open_files().is_empty());
         queue_open_files(Vec::new());
         assert!(take_pending_open_files().is_empty());
@@ -326,16 +381,32 @@ mod tests {
     }
 
     #[test]
-    fn launch_filters_flags_directories_and_missing_files_but_keeps_valid_files() {
+    fn launch_filters_only_flags_and_keeps_directories_missing_and_existing_paths() {
         let caller = Caller::new("filter");
         let file = caller.file("note.md");
         fs::create_dir_all(caller.dir.join("folder")).unwrap();
-        let args = vec!["--debug", "folder", "missing.md", "note.md"]
+        let args = vec!["--debug", "folder", "missing.md", "note.md", "-x"]
             .into_iter()
             .map(String::from);
         assert_eq!(
             paths_from_args(args, Some(&caller.dir)),
-            vec![file.to_string_lossy().into_owned()]
+            vec![
+                caller.dir.join("folder").to_string_lossy().into_owned(),
+                caller.dir.join("missing.md").to_string_lossy().into_owned(),
+                file.to_string_lossy().into_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn launch_preserves_argument_order_and_duplicates() {
+        let caller = Caller::new("order");
+        let target = caller.file("a.md");
+        let args = vec!["b.md", "a.md", "b.md"].into_iter().map(String::from);
+        let b = caller.dir.join("b.md").to_string_lossy().into_owned();
+        assert_eq!(
+            paths_from_args(args, Some(&caller.dir)),
+            vec![b.clone(), target.to_string_lossy().into_owned(), b]
         );
     }
 
@@ -350,5 +421,39 @@ mod tests {
             assert!(batches[0].is_empty());
             assert_eq!(batches[1], vec!["a.md", "b.md"]);
         });
+    }
+
+    #[test]
+    fn session_restore_is_granted_to_the_first_editor_window_only() {
+        // Settings ask first and must neither get the permission nor spend it.
+        assert!(!take_restore_session(false));
+        assert!(take_restore_session(true));
+        assert!(!take_restore_session(false));
+        // A rebuilt editor is not a new cold start.
+        assert!(!take_restore_session(true));
+    }
+
+    #[test]
+    fn boot_info_serializes_restore_session_as_camel_case() {
+        let info = BootInfo {
+            platform: node_platform(),
+            arch: node_arch(),
+            versions: HashMap::new(),
+            env: HashMap::new(),
+            paths: BootPaths {
+                resources: String::new(),
+                user_data: String::new(),
+                cwd: String::new(),
+                ripgrep_binary: String::new(),
+            },
+            is_updatable: false,
+            markdown_inclusions: Vec::new(),
+            initial_paths: Vec::new(),
+            restore_session: true,
+            locale: String::new(),
+        };
+        let json = serde_json::to_value(&info).unwrap();
+        assert_eq!(json["restoreSession"], true);
+        assert!(json.get("restore_session").is_none());
     }
 }

@@ -29,7 +29,6 @@ const NOTHING_SENDS_THESE: Record<string, string> = {
   'mt::UPDATE_NOT_AVAILABLE': 'Auto-update is absent; nothing in any menu or palette reaches it.',
   'mt::UPDATE_DOWNLOADED': 'Auto-update is absent; nothing in any menu or palette reaches it.',
   'mt::UPDATE_ERROR': 'Auto-update is absent; nothing in any menu or palette reaches it.',
-  'mt::load-state': 'Tabs are deliberately not restored across launches; no-tab-restore.spec asserts both halves.',
   'mt::screenshot-captured': 'Screenshot is not implemented, and the palette entry that would have reached it is gated off.',
   'mt::bootstrap-editor': 'There is no main process to push it; the Tauri path bootstraps from boot info (store/editor.ts).',
   'mt::cm-copy-as-rich': 'The renderer draws its own context menu and emits on the bus directly (contextMenu/editor).',

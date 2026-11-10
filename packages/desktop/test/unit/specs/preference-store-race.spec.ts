@@ -1,10 +1,9 @@
 // Writing a preference while the stored ones are still being read.
 //
-// This is not a rare interleaving: the editor asks for its preferences and then
-// writes `sideBarVisibility` from the layout bootstrap microseconds later, so
-// every launch runs it. A `loaded` flag set before the `await` let the second
-// caller see an empty bag — and the debounced write that followed replaced the
-// file with just that one key.
+// The editor asks for preferences, then a user layout action can write
+// `sideBarVisibility` microseconds later. A `loaded` flag set before the
+// `await` let the second caller see an empty bag — and the debounced write that
+// followed replaced the file with just that one key.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { readFileSync } from 'fs'

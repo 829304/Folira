@@ -49,6 +49,10 @@ import {
 import { handleDiskChange, trackOpenFile, untrackOpenFile } from './open-files'
 import { loadMarkdownFile, type LoadedMarkdown } from './markdown-file'
 import { askForOpenProject, loadProjectTree } from './project'
+import {
+  initSessionStore,
+  writeSessionSnapshot
+} from './session'
 import { broadcastLanguage, openSettingsWindow, sendCurrentLanguage } from './settings'
 import { installTabShortcuts } from './shortcuts'
 import { abandonCloseRequest, closeWindow, closeWindowConfirm, installCloseGuard, requestClose } from './window'
@@ -93,25 +97,16 @@ const INVOKE_ROUTES: Record<string, CommandRoute> = {
 // Invoke channels the bridge answers itself rather than routing to Rust.
 const LOCAL_INVOKES: Record<string, (args: unknown[]) => Promise<unknown>> = {
   'mt::ask-for-image-path': () => askForImagePath(),
+  // Kept as a channel for compatibility, but the renderer now calls the
+  // session module directly. Either way the bridge is what persists it.
+  'update-buffer-state': async([snapshot]) => writeSessionSnapshot(snapshot),
   // The settings window destructures this reply as it mounts, so leaving it to
   // the unhandled-channel path — which resolves `undefined` — threw into a
   // `.catch` that only logs, and the Keybindings page came up empty.
   'mt::keybinding-get-pref-keybindings': async() => getPrefKeybindings(bootPlatform)
 }
 
-// Invoke channels answered by doing nothing, on purpose. Kept separate from the
-// unhandled-channel warning below so a genuine gap stays visible.
-const IGNORED_INVOKES = new Set([
-  // Tabs are deliberately not restored across launches — the left drawer's
-  // recent-files list is what survives instead (see store/recentFiles.ts). The
-  // main process persisted this snapshot; dropping it is the mechanism.
-  'update-buffer-state'
-])
-
 const routedInvoke = async(channel: string, args: unknown[]): Promise<unknown> => {
-  if (IGNORED_INVOKES.has(channel)) {
-    return undefined
-  }
   const local = LOCAL_INVOKES[channel]
   if (local) {
     return local(args)
@@ -166,21 +161,38 @@ const notifyUnreadable = (pathname: string, reason: unknown): void => {
   ])
 }
 
-const openFileAsTab = async(pathname: string, options: unknown): Promise<void> => {
-  if (!pathname) return
+export interface OpenFileAsTabOptions {
+  /** Select the new tab immediately. Restore opens tabs in the background. */
+  selected?: boolean
+  /** Let a batch caller aggregate the failure instead of notifying per file. */
+  silent?: boolean
+}
+
+/**
+ * Read a document with the normal markdown loader and hand it to the tab
+ * listener. Restore uses this too, so encoding, line endings and the file
+ * watcher behave exactly as they do for a file opened from the sidebar.
+ */
+export const openFileAsTab = async(
+  pathname: string,
+  options: unknown,
+  { selected = true, silent = false }: OpenFileAsTabOptions = {}
+): Promise<boolean> => {
+  if (!pathname) return false
   let document: LoadedMarkdown
   try {
     document = await loadMarkdownFile(pathname, bootPlatform)
   } catch (err) {
-    // Gone, unreadable, or not permitted. Silence here meant a click on a file
-    // in the tree or the recent list simply did nothing.
-    notifyUnreadable(pathname, err)
-    return
+    // Gone, unreadable, or not permitted. A normal click says so; a startup
+    // batch gathers the same failures and reports them once.
+    if (!silent) notifyUnreadable(pathname, err)
+    return false
   }
   trackOpenFile(pathname)
   // The whole document, not just its text: the encoding and line ending travel
   // with it onto the tab, where the save path reads them back.
-  dispatchLocal('mt::open-new-tab', [document, options ?? {}, true])
+  dispatchLocal('mt::open-new-tab', [document, options ?? {}, selected])
+  return true
 }
 
 const handleFormatLinkClick = async(payload: unknown): Promise<void> => {
@@ -839,6 +851,7 @@ function applyGlobals(boot: BootInfo): void {
   // Consumed after the editor has installed its listeners, so opening a large
   // CLI/associated file cannot block the first usable frame.
   w.__MT_INITIAL_PATHS__ = boot.initialPaths ?? []
+  w.__MT_RESTORE_SESSION__ = boot.restoreSession === true
 }
 
 /**
@@ -893,6 +906,7 @@ export async function installTauriBridge(): Promise<void> {
   synthesizeEditorUrlArgs(boot)
   applyGlobals(boot)
   initPreferenceStores(boot.paths?.userData ?? '')
+  initSessionStore(boot.paths?.userData ?? '')
   // `synthesizeEditorUrlArgs` has already defaulted this to `editor` for the
   // main window; the settings window carries its own `type`.
   installCloseGuard(dispatchLocal, windowType)
@@ -921,7 +935,10 @@ export async function installTauriBridge(): Promise<void> {
   )
   installFileDrop(async(path) => {
     // Dropping a .docx is an import, not an open; anything else is neither.
-    if (hasMarkdownExtension(path)) return openFileAsTab(path, {})
+    if (hasMarkdownExtension(path)) {
+      await openFileAsTab(path, {})
+      return
+    }
     if (canImportWithPandoc(path)) return importWithPandoc(path, dispatchLocal)
   })
 
@@ -933,6 +950,12 @@ export async function installTauriBridge(): Promise<void> {
     false
   )
 }
+
+/** Normal project-tree scan, with failures returned instead of notified. */
+export const loadProjectTreeForRestore = async(
+  pathname: string,
+  { silent = false, isCurrent }: { silent?: boolean; isCurrent?: () => boolean } = {}
+): Promise<boolean> => loadProjectTree(pathname, dispatchLocal, { silent, isCurrent })
 
 // Re-exported so existing `import { isTauri } from '@/tauri-bridge'` callers
 // keep working; it lives in `@/util/isTauri` so a consumer that only needs the

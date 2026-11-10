@@ -57,10 +57,10 @@ describe('reads of the document', () => {
     // `isSaved` is still true, so the window closes without ever asking.
     const start = at(store, "on('mt::ask-for-close'")
     const flush = store.indexOf('this.flushActiveEditor()', start)
-    const snapshot = store.indexOf('sendBufferedState()', start)
+    const unsaved = store.indexOf('const unsavedFiles', start)
 
     expect(flush).toBeGreaterThan(-1)
-    expect(flush, 'the close prompt would never appear').toBeLessThan(snapshot)
+    expect(flush, 'the close prompt would never appear').toBeLessThan(unsaved)
   })
 
   it('still flush on the paths that already had to learn this', () => {

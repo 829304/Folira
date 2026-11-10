@@ -21,7 +21,11 @@ import { useLayoutStore } from './layout'
 import { useRecentFilesStore } from './recentFiles'
 import { useMainStore } from '.'
 import { t } from '../i18n'
-import { debouncedSendBufferedState, sendBufferedState } from './bufferedState'
+import {
+  debouncedSendBufferedState,
+  noteUserFocusDuringRestore,
+  noteUserSessionChange
+} from './bufferedState'
 import type {
   IFileState,
   FileNotification,
@@ -31,8 +35,8 @@ import type {
   TabOptions,
   BootstrapEditorConfig
 } from '@shared/types/files'
-import { isTauri } from '@/tauri-bridge'
-import { trackOpenFile, takePendingOpenFiles } from '@/tauri-bridge/open-files'
+import { trackOpenFile } from '@/tauri-bridge/open-files'
+import { enqueuePendingOpenFiles } from './openRequests'
 
 // ----------------------------------------------------------------------------
 // Local helper types
@@ -647,53 +651,41 @@ export const useEditorStore = defineStore('editor', {
     LISTEN_FOR_CLOSE(): void {
       const projectStore = useProjectStore()
       window.electron.ipcRenderer.on('mt::ask-for-close', () => {
-        // Both the snapshot below and the `isSaved` test after it read the
-        // applied document. An edit still queued in the engine's frame batch is
-        // in neither — and if it is the tab's only edit, `isSaved` is still true,
+        // The `isSaved` test below and the final snapshot both read the applied
+        // document. An edit still queued in the engine's frame batch is in
+        // neither — and if it is the tab's only edit, `isSaved` is still true,
         // so the window closes with no prompt and the edit is gone. Frames stop
         // being delivered to a hidden or occluded window, which is exactly the
         // state a window is in when it gets closed from the taskbar.
         this.flushActiveEditor()
-        sendBufferedState()
-          .catch((err) => {
-            console.error('Failed to update buffered state before closing', err)
-          })
-          .then(() => {
-            // Collecting the answer can still fail — a state the options cannot
-            // be read from throws here. Replying with nothing would leave the
-            // bridge's `asking` latch raised and make the window unclosable, so
-            // tell it to forget the question instead.
-            try {
-              const unsavedFiles = this.tabs
-                .filter((file) => !file.isSaved)
-                .map((file) => {
-                  const { id, filename, pathname, markdown } = file
-                  const options = getOptionsFromState(file)
-                  return {
-                    id,
-                    filename,
-                    pathname,
-                    markdown,
-                    options,
-                    defaultPath: getRootFolderFromState(projectStore)
-                  }
-                })
-
-              // Every unsaved tab gets asked about, whatever the startup setting
-              // says. This build leaves `update-buffer-state` unimplemented (see
-              // tauri-bridge/index.ts), so nothing is restored on the next launch
-              // — and treating `restoreAll` as "already saved somewhere" would
-              // close the window with the edits gone and no prompt.
-              if (unsavedFiles.length > 0) {
-                window.electron.ipcRenderer.send('mt::close-window-confirm', deepClone(unsavedFiles))
-              } else {
-                window.electron.ipcRenderer.send('mt::close-window')
+        try {
+          const unsavedFiles = this.tabs
+            .filter((file) => !file.isSaved)
+            .map((file) => {
+              const { id, filename, pathname, markdown } = file
+              const options = getOptionsFromState(file)
+              return {
+                id,
+                filename,
+                pathname,
+                markdown,
+                options,
+                defaultPath: getRootFolderFromState(projectStore)
               }
-            } catch (err) {
-              console.error('Failed to work out what to ask about before closing', err)
-              window.electron.ipcRenderer.send('mt::close-window-abort')
-            }
-          })
+            })
+
+          // The final snapshot is written by the close bridge after any save
+          // finishes. Writing here would race a restore that is still in
+          // progress and could persist a half-built session.
+          if (unsavedFiles.length > 0) {
+            window.electron.ipcRenderer.send('mt::close-window-confirm', deepClone(unsavedFiles))
+          } else {
+            window.electron.ipcRenderer.send('mt::close-window')
+          }
+        } catch (err) {
+          console.error('Failed to work out what to ask about before closing', err)
+          window.electron.ipcRenderer.send('mt::close-window-abort')
+        }
       })
     },
 
@@ -841,6 +833,8 @@ export const useEditorStore = defineStore('editor', {
       const oldCurrentFile = this.currentFile
       let didUpdateCurrentFile = false
       if (oldCurrentFile == null || oldCurrentFile.id !== currentFile.id) {
+        if (currentFile.pathname) noteUserSessionChange()
+        noteUserFocusDuringRestore()
         const { id, markdown, cursor, history, pathname, scrollTop, muyaIndexCursor } =
           currentFile
         // Must run while `currentFile` still points at the outgoing tab, so its
@@ -874,12 +868,64 @@ export const useEditorStore = defineStore('editor', {
       }
     },
 
+    /**
+     * Initialize the shell only: window lifecycle, layout, line ending and
+     * source mode. Session tabs are applied separately by startupSession, so a
+     * slow disk read can never hold the first usable frame.
+     */
+    INITIALIZE_EDITOR_WINDOW(config: BootstrapEditorConfig): void {
+      const preferencesStore = usePreferencesStore()
+      const layoutStore = useLayoutStore()
+      const mainStore = useMainStore()
+      const {
+        addBlankTab,
+        markdownList,
+        lineEnding,
+        sideBarVisibility,
+        tabBarVisibility,
+        sourceCodeModeEnabled
+      } = config
+
+      window.electron.ipcRenderer.send('mt::window-initialized')
+      mainStore.SET_INITIALIZED()
+      // Tauri has no main-process bootstrap payload; the stored preference
+      // arrives separately. Writing a constant here would put `lf` into the
+      // window's cache and shadow the disk value.
+      if (lineEnding) preferencesStore.SET_USER_PREFERENCE({ endOfLine: lineEnding })
+      layoutStore.SET_LAYOUT(
+        {
+          rightColumn: 'files',
+          showSideBar: !!sideBarVisibility,
+          showTabBar: !!tabBarVisibility
+        },
+        { persistSideBarPreference: false }
+      )
+      layoutStore.DISPATCH_LAYOUT_MENU_ITEMS()
+      preferencesStore.SET_MODE({
+        type: 'sourceCode',
+        checked: !!sourceCodeModeEnabled
+      })
+
+      // The Electron bootstrap payload still owns its tab seeding. Tauri starts
+      // with no tab and lets startupSession decide what the session contains.
+      if (addBlankTab) {
+        this.NEW_UNTITLED_TAB({ selected: true })
+      } else if (markdownList.length) {
+        let isFirst = true
+        for (const md of markdownList) {
+          this.NEW_UNTITLED_TAB({
+            markdown: md,
+            selected: isFirst
+          })
+          isFirst = false
+        }
+      }
+    },
+
     // This events are only used during window creation.
     LISTEN_FOR_BOOTSTRAP_WINDOW(): void {
       const preferencesStore = usePreferencesStore()
-      const layoutStore = useLayoutStore()
       const projectStore = useProjectStore()
-      const mainStore = useMainStore()
 
       // Delay load runtime commands and initialize commands.
       setTimeout(() => {
@@ -907,70 +953,9 @@ export const useEditorStore = defineStore('editor', {
         }, 100)
       }, 400)
 
-      const bootstrapEditor = (config: BootstrapEditorConfig): void => {
-        const {
-          addBlankTab,
-          markdownList,
-          lineEnding,
-          sideBarVisibility,
-          tabBarVisibility,
-          sourceCodeModeEnabled
-        } = config
-
-        window.electron.ipcRenderer.send('mt::window-initialized')
-        mainStore.SET_INITIALIZED()
-        preferencesStore.SET_USER_PREFERENCE({ endOfLine: lineEnding })
-        layoutStore.SET_LAYOUT({
-          rightColumn: 'files',
-          showSideBar: !!sideBarVisibility,
-          showTabBar: !!tabBarVisibility
-        })
-        layoutStore.DISPATCH_LAYOUT_MENU_ITEMS()
-        preferencesStore.SET_MODE({
-          type: 'sourceCode',
-          checked: !!sourceCodeModeEnabled
-        })
-
-        if (addBlankTab) {
-          this.NEW_UNTITLED_TAB({ selected: true })
-        } else if (markdownList.length) {
-          let isFirst = true
-          for (const md of markdownList) {
-            this.NEW_UNTITLED_TAB({
-              markdown: md,
-              selected: isFirst
-            })
-            isFirst = false
-          }
-        }
-      }
-
-      window.electron.ipcRenderer.on('mt::bootstrap-editor', (_, config) => bootstrapEditor(config))
-
-      // Under Tauri there is no main process to push `mt::bootstrap-editor`, so
-      // self-bootstrap once the listeners above are set up: open the CLI /
-      // file-association file if one was passed, otherwise a blank tab.
-      if (isTauri()) {
-        const initialPaths = (window as unknown as {
-          __MT_INITIAL_PATHS__?: string[]
-        }).__MT_INITIAL_PATHS__ ?? []
-        bootstrapEditor({
-          addBlankTab: initialPaths.length === 0,
-          markdownList: [],
-          lineEnding: 'lf',
-          // The file drawer is the app's entry point here — it carries the
-          // recent-files list, which is the only navigation that survives a
-          // restart now that tabs are not restored.
-          sideBarVisibility: true,
-          tabBarVisibility: true,
-          sourceCodeModeEnabled: false
-        })
-        // Open after bootstrap so the normal async loader applies user
-        // preferences and reports unreadable files instead of blocking startup.
-        for (const pathname of initialPaths) {
-          window.electron.ipcRenderer.send('mt::open-file', pathname, {})
-        }
-      }
+      window.electron.ipcRenderer.on('mt::bootstrap-editor', (_, config) => {
+        this.INITIALIZE_EDITOR_WINDOW(config as BootstrapEditorConfig)
+      })
     },
 
     // Open a new tab, optionally with content.
@@ -1013,13 +998,9 @@ export const useEditorStore = defineStore('editor', {
     // during a rebuild end with both documents open. Called once the renderer
     // has registered all of its listeners (app.vue), and on each poke.
     OPEN_QUEUED_FILES(): void {
-      takePendingOpenFiles()
-        .then((paths) => {
-          for (const pathname of paths) {
-            window.electron.ipcRenderer.send('mt::open-file', pathname, {})
-          }
-        })
-        .catch((err) => console.warn('[editor] cannot open the queued files:', err))
+      enqueuePendingOpenFiles().catch((err) =>
+        console.warn('[editor] cannot open the queued files:', err)
+      )
     },
 
     CLOSE_TAB(file: IFileState | null = null): void {
@@ -1831,12 +1812,6 @@ export const useEditorStore = defineStore('editor', {
       })
       window.electron.ipcRenderer.on('mt::spelling-show-switch-language', () => {
         bus.emit('open-command-spellchecker-switch-language')
-      })
-    },
-
-    LISTEN_FOR_STATE_REPLACE(): void {
-      window.electron.ipcRenderer.on('mt::load-state', (_, state) => {
-        this.RESTORE_BUFFERED_STATE(state)
       })
     }
   }
