@@ -328,6 +328,37 @@ describe('saving a document', () => {
     ])
   })
 
+  it('reports the written history point when a UTF-8 overwrite becomes stale', async() => {
+    const { saveDocument, noteDocumentRevision } = await load()
+    const write = pendingWrite()
+    const dispatch = vi.fn()
+    noteDocumentRevision('t1', 1)
+    invoke.mockImplementation((command: string) => command === 'write_file'
+      ? write.promise
+      : Promise.resolve(undefined))
+
+    const saving = saveDocument({
+      id: 't1',
+      filename: 'a.md',
+      pathname: '/docs/a.md',
+      markdown: 'B',
+      options: {
+        encoding: { encoding: 'utf8', isBom: false },
+        lineEnding: 'lf',
+        revision: 1,
+        historyId: 7
+      }
+    }, dispatch)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
+    noteDocumentRevision('t1', 2)
+    write.resolve()
+
+    await expect(saving).resolves.toBeNull()
+    expect(dispatch.mock.calls).toEqual([
+      ['mt::tab-saved', ['t1', undefined, false, 7]]
+    ])
+  })
+
   it('moves a Save As tab to the written path while keeping later edits dirty', async() => {
     const { saveDocument, noteDocumentRevision, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const write = pendingWrite()

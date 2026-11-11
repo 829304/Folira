@@ -343,13 +343,18 @@ const saveDocumentNow = async(
 
   if (overwrite) {
     if (contentStale) {
+      // The bytes on disk are still the B snapshot. Report B as the saved
+      // history point even when C is already dirty; a failure notification
+      // would leave the undo state pointing at an older save point.
+      const receipt: unknown[] = [id]
       if (convertedEncoding) {
-        const receipt: unknown[] = [id, convertedEncoding, false]
-        if (typeof savedHistoryId === 'number') receipt.push(savedHistoryId)
-        dispatchLocal('mt::tab-saved', receipt)
-        return null
+        receipt.push(convertedEncoding)
+      } else {
+        receipt.push(undefined)
       }
-      dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
+      receipt.push(false)
+      if (typeof savedHistoryId === 'number') receipt.push(savedHistoryId)
+      dispatchLocal('mt::tab-saved', receipt)
       return null
     }
     dispatchLocal('mt::tab-saved', convertedEncoding ? [id, convertedEncoding] : [id])
