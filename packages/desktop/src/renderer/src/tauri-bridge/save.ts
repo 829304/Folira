@@ -328,17 +328,25 @@ const saveDocumentNow = async(
     return null
   }
 
+  // A later path/encoding change owns the location receipt; do not move the
+  // tab backwards. A content-only edit still needs the path/encoding that were
+  // actually written, while remaining dirty.
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
-  if (!isDocumentRevisionCurrent(id, startRevision)) {
-    dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
-    return null
-  }
+  const contentStale = !isDocumentRevisionCurrent(id, startRevision)
 
   const convertedEncoding = needsConversion
     ? { encoding: 'utf8', isBom: false }
     : undefined
 
   if (overwrite) {
+    if (contentStale) {
+      if (convertedEncoding) {
+        dispatchLocal('mt::tab-saved', [id, convertedEncoding, false])
+        return null
+      }
+      dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
+      return null
+    }
     dispatchLocal('mt::tab-saved', convertedEncoding ? [id, convertedEncoding] : [id])
   } else {
     // Save-as moves the tab onto the new file; whatever it was showing before
@@ -350,9 +358,11 @@ const saveDocumentNow = async(
         id,
         pathname: filePath,
         filename: pathe.basename(filePath),
-        ...(convertedEncoding ? { encoding: convertedEncoding } : {})
+        ...(convertedEncoding ? { encoding: convertedEncoding } : {}),
+        ...(contentStale ? { isSaved: false } : {})
       }
     ])
+    if (contentStale) return null
   }
   return filePath
 }

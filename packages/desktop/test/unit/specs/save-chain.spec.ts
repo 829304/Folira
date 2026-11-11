@@ -323,7 +323,43 @@ describe('saving a document', () => {
     write.resolve()
 
     await expect(saving).resolves.toBeNull()
-    expect(dispatch.mock.calls).toEqual([['mt::tab-save-failure', ['t1', 'The file changed on disk while saving. Nothing was overwritten.']]])
+    expect(dispatch.mock.calls).toEqual([
+      ['mt::tab-saved', ['t1', { encoding: 'utf8', isBom: false }, false]]
+    ])
+  })
+
+  it('moves a Save As tab to the written path while keeping later edits dirty', async() => {
+    const { saveDocument, noteDocumentRevision, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
+    const write = pendingWrite()
+    const dispatch = vi.fn()
+    showSaveDialog.mockResolvedValue('/docs/new.md')
+    noteDocumentRevision('t1', 1)
+    invoke.mockImplementation((command: string) => command === 'stat'
+      ? Promise.resolve({ mtimeMs: 1, size: 10 })
+      : command === 'write_file' ? write.promise : Promise.resolve(undefined))
+    bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
+      ;(payload as { respond: (choice: string) => void }).respond('saveAs')
+    })
+
+    const saving = saveDocument({
+      id: 't1',
+      filename: 'legacy.md',
+      pathname: '/docs/legacy.md',
+      markdown: 'old',
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1 }
+    }, dispatch)
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
+    noteDocumentRevision('t1', 2)
+    write.resolve()
+
+    await expect(saving).resolves.toBeNull()
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [{
+      id: 't1',
+      pathname: '/docs/new.md',
+      filename: 'new.md',
+      encoding: { encoding: 'utf8', isBom: false },
+      isSaved: false
+    }])
   })
 
   it('refuses to overwrite a source file that changed while the conversion prompt was open', async() => {

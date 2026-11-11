@@ -588,7 +588,7 @@ export const useEditorStore = defineStore('editor', {
     LISTEN_FOR_SET_PATHNAME(): void {
       window.electron.ipcRenderer.on('mt::set-pathname', (_, fileInfo) => {
         const { tabs } = this
-        const { pathname, id, encoding: nextEncoding } = fileInfo
+        const { pathname, id, encoding: nextEncoding, isSaved = true } = fileInfo
         const tab = tabs.find((f) => f.id === id)
         if (!tab) {
           console.error('[ERROR] Cannot change file path from unknown tab.')
@@ -613,7 +613,7 @@ export const useEditorStore = defineStore('editor', {
           Object.assign(tab, {
             filename,
             pathname,
-            isSaved: true,
+            isSaved,
             ...(nextEncoding ? { encoding: nextEncoding } : {})
           })
           tab.stateRevision = (tab.stateRevision ?? 0) + 1
@@ -622,7 +622,7 @@ export const useEditorStore = defineStore('editor', {
         }
       })
 
-      window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId, nextEncoding) => {
+      window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId, nextEncoding, isSaved = true) => {
         const tab = this.tabs.find((f) => f.id === tabId)
         if (tab) {
           if (nextEncoding) {
@@ -630,18 +630,20 @@ export const useEditorStore = defineStore('editor', {
             tab.stateRevision = (tab.stateRevision ?? 0) + 1
             noteDocumentStateRevision(tab.id, tab.stateRevision)
           }
-          const lastEditIndex = tab.history.lastEditIndex
-          if (
-            typeof lastEditIndex === 'number' &&
-            lastEditIndex >= 0 &&
-            lastEditIndex < tab.history.stack.length
-          ) {
-            const entry = tab.history.stack[lastEditIndex]
-            if (entry && typeof entry.id === 'number') {
-              tab.lastSavedHistoryId = entry.id
+          if (isSaved) {
+            const lastEditIndex = tab.history.lastEditIndex
+            if (
+              typeof lastEditIndex === 'number' &&
+              lastEditIndex >= 0 &&
+              lastEditIndex < tab.history.stack.length
+            ) {
+              const entry = tab.history.stack[lastEditIndex]
+              if (entry && typeof entry.id === 'number') {
+                tab.lastSavedHistoryId = entry.id
+              }
             }
           }
-          tab.isSaved = true
+          tab.isSaved = isSaved
           debouncedSendBufferedState()
         }
       })

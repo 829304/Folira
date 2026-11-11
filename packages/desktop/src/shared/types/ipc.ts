@@ -266,7 +266,14 @@ export interface IpcMainEventChannels {
   'mt::set-line-ending': [lineEnding: LineEnding]
   // Tauri Theme menu → renderer. Value is 'system' | 'light' | 'dark' | themeId.
   'mt::set-theme': [choice: string]
-  'mt::set-pathname': [payload: { id: string; pathname: string; filename: string; encoding?: FileEncoding }]
+  'mt::set-pathname': [payload: {
+    id: string
+    pathname: string
+    filename: string
+    encoding?: FileEncoding
+    /** False when only the written location is known but the body is still dirty. */
+    isSaved?: boolean
+  }]
   'mt::set-view-layout': [layout: unknown]
   'mt::show-command-palette': []
   'mt::show-export-dialog': [type: ExportType]
@@ -278,7 +285,7 @@ export interface IpcMainEventChannels {
   'mt::stored-user-preference': [stored: unknown]
   'mt::stored-user-data': [stored: unknown]
   'mt::tab-save-failure': [tabId: string, message: string]
-  'mt::tab-saved': [tabId: string, encoding?: FileEncoding]
+  'mt::tab-saved': [tabId: string, encoding?: FileEncoding, isSaved?: boolean]
   'mt::tabs-cycle-left': []
   'mt::tabs-cycle-right': []
   'mt::toggle-view-layout-entry': [entry: string]
