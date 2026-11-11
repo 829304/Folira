@@ -58,6 +58,96 @@ interface NotificationService {
   notify(opts: NotifyOptions): Promise<boolean>
 }
 
+const TOAST_MARGIN = 16
+const TOAST_MIN_WIDTH = 240
+
+/**
+ * Width tiers keyed by the editor's usable width, not the window width: the
+ * sidebar is 280px, so the same window can move a tier when it is toggled.
+ */
+export const toastWidthForEditor = (editorWidth: number): number => {
+  if (!Number.isFinite(editorWidth) || editorWidth <= 0) return 360
+  if (editorWidth >= 820) return 360
+  if (editorWidth >= 640) return 320
+  if (editorWidth >= 480) return 300
+  return 280
+}
+
+export const toastWidthForAvailable = (editorWidth: number, viewportWidth: number): number => {
+  const available = Number.isFinite(editorWidth) && editorWidth > 0 ? editorWidth : viewportWidth
+  const tier = toastWidthForEditor(available)
+  return Math.max(
+    TOAST_MIN_WIDTH,
+    Math.min(tier, available - TOAST_MARGIN * 2, viewportWidth - TOAST_MARGIN * 2)
+  )
+}
+
+let widthTrackingInstalled = false
+let widthObserver: ResizeObserver | null = null
+let observedEditor: Element | null = null
+let editorWaitObserver: MutationObserver | null = null
+let widthUpdateFrame: number | null = null
+
+const editorWidth = (): number => {
+  const editor = document.querySelector('.editor-middle') || document.querySelector('.editor-with-tabs')
+  const width = editor?.getBoundingClientRect().width
+  return typeof width === 'number' && width > 0 ? width : window.innerWidth
+}
+
+const applyToastWidth = (): void => {
+  const stack = document.querySelector('.mt-notification-stack') as HTMLElement | null
+  if (!stack) return
+  const width = toastWidthForAvailable(editorWidth(), window.innerWidth)
+  stack.style.setProperty('--toast-width', `${Math.round(width)}px`)
+}
+
+const scheduleWidthUpdate = (): void => {
+  if (typeof requestAnimationFrame !== 'function') {
+    applyToastWidth()
+    return
+  }
+  if (widthUpdateFrame !== null) return
+  widthUpdateFrame = requestAnimationFrame(() => {
+    widthUpdateFrame = null
+    applyToastWidth()
+  })
+}
+
+const attachWidthObserver = (): boolean => {
+  if (typeof ResizeObserver === 'undefined') return false
+  const editor = document.querySelector('.editor-middle') || document.querySelector('.editor-with-tabs')
+  if (!editor) return false
+  if (observedEditor === editor) return true
+  widthObserver?.disconnect()
+  observedEditor = editor
+  widthObserver = new ResizeObserver(scheduleWidthUpdate)
+  widthObserver.observe(editor)
+  editorWaitObserver?.disconnect()
+  editorWaitObserver = null
+  return true
+}
+
+const ensureWidthTracking = (): void => {
+  if (widthTrackingInstalled) {
+    attachWidthObserver()
+    scheduleWidthUpdate()
+    return
+  }
+  widthTrackingInstalled = true
+  window.addEventListener('resize', scheduleWidthUpdate)
+  attachWidthObserver()
+  if (!observedEditor && typeof MutationObserver !== 'undefined') {
+    // The first notification can arrive before the editor mounts. Stop watching
+    // the body as soon as the editor exists; observing the whole editor subtree
+    // for its lifetime would schedule a width update on every keystroke.
+    editorWaitObserver = new MutationObserver(() => {
+      if (attachWidthObserver()) scheduleWidthUpdate()
+    })
+    editorWaitObserver.observe(document.body, { childList: true, subtree: true })
+  }
+  scheduleWidthUpdate()
+}
+
 const ensureStack = (): HTMLElement => {
   let stack = document.querySelector('.mt-notification-stack') as HTMLElement | null
   if (!stack) {
@@ -65,6 +155,8 @@ const ensureStack = (): HTMLElement => {
     stack.className = 'mt-notification-stack'
     document.body.appendChild(stack)
   }
+  ensureWidthTracking()
+  applyToastWidth()
   return stack
 }
 

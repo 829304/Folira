@@ -74,6 +74,15 @@ struct WindowState {
 /// The shape this build writes.
 const STATE_VERSION: u32 = 1;
 
+/// Default editor size in logical pixels. The config carries the same numbers
+/// for the very first paint; `create` additionally fits and centres them inside
+/// the current work area.
+const DEFAULT_WIDTH: f64 = 1440.0;
+const DEFAULT_HEIGHT: f64 = 900.0;
+
+/// Breathing room around a first-launch window inside the work area.
+const FIRST_LAUNCH_MARGIN: f64 = 32.0;
+
 impl Default for WindowState {
     fn default() -> Self {
         Self {
@@ -112,7 +121,17 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
         .ok_or("tauri.conf.json has no window to build")?;
 
     let saved = load(&data.window_state()).unwrap_or_default();
-    let state = normalize(app, saved);
+    let has_saved_geometry =
+        saved.width.is_some() || saved.height.is_some() || saved.x.is_some() || saved.y.is_some();
+    let mut state = normalize(app, saved);
+
+    if !has_saved_geometry {
+        let (width, height, x, y) = first_launch_geometry(app);
+        state.width = Some(width);
+        state.height = Some(height);
+        state.x = x;
+        state.y = y;
+    }
 
     // WebView2 appends its own `EBWebView` segment, so the directory handed to
     // it is the data root itself — the profile lands at `<data>/EBWebView`.
@@ -178,6 +197,54 @@ pub fn focus_or_create_editor(app: &AppHandle) -> Result<(), Box<dyn Error>> {
 
     let data = app.state::<DataRoot>();
     create(app, &data)
+}
+
+/// Fit the first-launch window into the current monitor and centre it.
+///
+/// Work-area sizes are physical; the stored window size is logical, and the
+/// builder takes logical pixels. On a 200% display a logical 1440×900 would be
+/// 2880×1800 physical, so the work area has to be divided by the scale before
+/// the default is clamped.
+fn fit_default_geometry(
+    work_x: i32,
+    work_y: i32,
+    work_width: u32,
+    work_height: u32,
+    scale: f64,
+    margin: f64,
+) -> (f64, f64, f64, f64) {
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    let usable_width = (f64::from(work_width) / scale - margin * 2.0).max(1.0);
+    let usable_height = (f64::from(work_height) / scale - margin * 2.0).max(1.0);
+    let width = DEFAULT_WIDTH.min(usable_width);
+    let height = DEFAULT_HEIGHT.min(usable_height);
+
+    let physical_width = width * scale;
+    let physical_height = height * scale;
+    let x = f64::from(work_x) + (f64::from(work_width) - physical_width).max(0.0) / 2.0;
+    let y = f64::from(work_y) + (f64::from(work_height) - physical_height).max(0.0) / 2.0;
+    (width, height, x, y)
+}
+
+fn first_launch_geometry(app: &AppHandle) -> (f64, f64, Option<f64>, Option<f64>) {
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.available_monitors().ok()?.into_iter().next());
+    let Some(monitor) = monitor else {
+        return (DEFAULT_WIDTH, DEFAULT_HEIGHT, None, None);
+    };
+    let area = monitor.work_area();
+    let (width, height, x, y) = fit_default_geometry(
+        area.position.x,
+        area.position.y,
+        area.size.width,
+        area.size.height,
+        monitor.scale_factor(),
+        FIRST_LAUNCH_MARGIN,
+    );
+    (width, height, Some(x), Some(y))
 }
 
 /// Whether a point given in physical pixels still falls on a monitor.
@@ -612,6 +679,29 @@ mod geometry_tests {
             maximized: true,
             fullscreen: false,
         }
+    }
+
+    #[test]
+    fn first_launch_default_fits_and_centres_in_the_work_area() {
+        let (width, height, x, y) = fit_default_geometry(0, 0, 1920, 1040, 1.0, 32.0);
+        assert_eq!((width, height), (1440.0, 900.0));
+        assert_eq!((x, y), (240.0, 70.0));
+    }
+
+    #[test]
+    fn first_launch_shrinks_on_a_small_display() {
+        let (width, height, x, y) = fit_default_geometry(0, 0, 1366, 728, 1.0, 32.0);
+        assert_eq!((width, height), (1302.0, 664.0));
+        assert_eq!((x, y), (32.0, 32.0));
+    }
+
+    #[test]
+    fn first_launch_respects_high_dpi_work_area_units() {
+        // 3840x2160 physical at 200% is 1920x1080 logical; the default fits,
+        // so it is centred in the physical work area without being shrunk.
+        let (width, height, x, y) = fit_default_geometry(0, 0, 3840, 2080, 2.0, 32.0);
+        assert_eq!((width, height), (1440.0, 900.0));
+        assert_eq!((x, y), (480.0, 140.0));
     }
 
     #[test]

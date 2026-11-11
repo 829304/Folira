@@ -32,6 +32,31 @@ describe('right-bottom notification service', () => {
     document.body.innerHTML = ''
   })
 
+  it('sizes the stack from the editor width so the sidebar changes the tier', async() => {
+    const editor = document.createElement('div')
+    editor.className = 'editor-middle'
+    editor.getBoundingClientRect = () => ({
+      x: 0,
+      y: 0,
+      top: 0,
+      left: 0,
+      right: 700,
+      bottom: 600,
+      width: 700,
+      height: 600,
+      toJSON: () => ({})
+    }) as DOMRect
+    document.body.appendChild(editor)
+
+    const result = notification.notify({ title: 'Width', time: 0 })
+    await vi.advanceTimersByTimeAsync(0)
+
+    const stack = document.querySelector('.mt-notification-stack') as HTMLElement
+    expect(stack.style.getPropertyValue('--toast-width')).toBe('320px')
+    notification.clear()
+    await expect(result).resolves.toBe(false)
+  })
+
   it('renders the icon, title, body and an always-visible close button', async() => {
     const result = notification.notify({
       title: 'A title',
