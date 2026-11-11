@@ -273,6 +273,8 @@ export interface IpcMainEventChannels {
     encoding?: FileEncoding
     /** False when only the written location is known but the body is still dirty. */
     isSaved?: boolean
+    /** Undo-history entry id of the bytes that were written. */
+    historyId?: number
   }]
   'mt::set-view-layout': [layout: unknown]
   'mt::show-command-palette': []
@@ -285,7 +287,12 @@ export interface IpcMainEventChannels {
   'mt::stored-user-preference': [stored: unknown]
   'mt::stored-user-data': [stored: unknown]
   'mt::tab-save-failure': [tabId: string, message: string]
-  'mt::tab-saved': [tabId: string, encoding?: FileEncoding, isSaved?: boolean]
+  'mt::tab-saved': [
+    tabId: string,
+    encoding?: FileEncoding,
+    isSaved?: boolean,
+    historyId?: number
+  ]
   'mt::tabs-cycle-left': []
   'mt::tabs-cycle-right': []
   'mt::toggle-view-layout-entry': [entry: string]

@@ -316,7 +316,7 @@ describe('saving a document', () => {
       filename: 'legacy.md',
       pathname: '/docs/legacy.md',
       markdown: 'old',
-      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1 }
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1, historyId: 42 }
     }, dispatch)
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
     noteDocumentRevision('t1', 2)
@@ -324,7 +324,7 @@ describe('saving a document', () => {
 
     await expect(saving).resolves.toBeNull()
     expect(dispatch.mock.calls).toEqual([
-      ['mt::tab-saved', ['t1', { encoding: 'utf8', isBom: false }, false]]
+      ['mt::tab-saved', ['t1', { encoding: 'utf8', isBom: false }, false, 42]]
     ])
   })
 
@@ -346,7 +346,7 @@ describe('saving a document', () => {
       filename: 'legacy.md',
       pathname: '/docs/legacy.md',
       markdown: 'old',
-      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1 }
+      options: { encoding: { encoding: 'gbk', isBom: false }, lineEnding: 'lf', revision: 1, historyId: 42 }
     }, dispatch)
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledWith('write_file', expect.anything()))
     noteDocumentRevision('t1', 2)
@@ -358,7 +358,8 @@ describe('saving a document', () => {
       pathname: '/docs/new.md',
       filename: 'new.md',
       encoding: { encoding: 'utf8', isBom: false },
-      isSaved: false
+      isSaved: false,
+      historyId: 42
     }])
   })
 

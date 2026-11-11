@@ -588,7 +588,13 @@ export const useEditorStore = defineStore('editor', {
     LISTEN_FOR_SET_PATHNAME(): void {
       window.electron.ipcRenderer.on('mt::set-pathname', (_, fileInfo) => {
         const { tabs } = this
-        const { pathname, id, encoding: nextEncoding, isSaved = true } = fileInfo
+        const {
+          pathname,
+          id,
+          encoding: nextEncoding,
+          isSaved = true,
+          historyId: savedHistoryId
+        } = fileInfo
         const tab = tabs.find((f) => f.id === id)
         if (!tab) {
           console.error('[ERROR] Cannot change file path from unknown tab.')
@@ -616,37 +622,47 @@ export const useEditorStore = defineStore('editor', {
             isSaved,
             ...(nextEncoding ? { encoding: nextEncoding } : {})
           })
+          if (typeof savedHistoryId === 'number') {
+            tab.lastSavedHistoryId = savedHistoryId
+          }
           tab.stateRevision = (tab.stateRevision ?? 0) + 1
           noteDocumentStateRevision(tab.id, tab.stateRevision)
           debouncedSendBufferedState()
         }
       })
 
-      window.electron.ipcRenderer.on('mt::tab-saved', (_, tabId, nextEncoding, isSaved = true) => {
-        const tab = this.tabs.find((f) => f.id === tabId)
-        if (tab) {
-          if (nextEncoding) {
-            tab.encoding = nextEncoding
-            tab.stateRevision = (tab.stateRevision ?? 0) + 1
-            noteDocumentStateRevision(tab.id, tab.stateRevision)
-          }
-          if (isSaved) {
-            const lastEditIndex = tab.history.lastEditIndex
-            if (
-              typeof lastEditIndex === 'number' &&
-              lastEditIndex >= 0 &&
-              lastEditIndex < tab.history.stack.length
-            ) {
-              const entry = tab.history.stack[lastEditIndex]
-              if (entry && typeof entry.id === 'number') {
-                tab.lastSavedHistoryId = entry.id
+      window.electron.ipcRenderer.on(
+        'mt::tab-saved',
+        (_, tabId, nextEncoding, isSaved = true, savedHistoryId?: number) => {
+          const tab = this.tabs.find((f) => f.id === tabId)
+          if (tab) {
+            if (nextEncoding) {
+              tab.encoding = nextEncoding
+              tab.stateRevision = (tab.stateRevision ?? 0) + 1
+              noteDocumentStateRevision(tab.id, tab.stateRevision)
+            }
+            if (typeof savedHistoryId === 'number') {
+              // The dirty receipt names the version actually on disk, so an
+              // undo back to that point can clear the dirty flag again.
+              tab.lastSavedHistoryId = savedHistoryId
+            } else if (isSaved) {
+              const lastEditIndex = tab.history.lastEditIndex
+              if (
+                typeof lastEditIndex === 'number' &&
+                lastEditIndex >= 0 &&
+                lastEditIndex < tab.history.stack.length
+              ) {
+                const entry = tab.history.stack[lastEditIndex]
+                if (entry && typeof entry.id === 'number') {
+                  tab.lastSavedHistoryId = entry.id
+                }
               }
             }
+            tab.isSaved = isSaved
+            debouncedSendBufferedState()
           }
-          tab.isSaved = isSaved
-          debouncedSendBufferedState()
         }
-      })
+      )
 
       window.electron.ipcRenderer.on('mt::tab-save-failure', (_, tabId, msg) => {
         const tab = this.tabs.find((t) => t.id === tabId)

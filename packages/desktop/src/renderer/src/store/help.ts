@@ -65,15 +65,20 @@ export const getOptionsFromState = (
   trimTrailingNewline: number
   revision: number
   stateRevision: number
+  historyId?: number
 } => {
   const { encoding, lineEnding, adjustLineEndingOnSave, trimTrailingNewline } = file
+  const index = file.history?.lastEditIndex
+  const entry =
+    typeof index === 'number' && index >= 0 ? file.history?.stack[index] : undefined
   return {
     encoding,
     lineEnding,
     adjustLineEndingOnSave,
     trimTrailingNewline,
     revision: file.revision ?? 0,
-    stateRevision: file.stateRevision ?? 0
+    stateRevision: file.stateRevision ?? 0,
+    ...(typeof entry?.id === 'number' ? { historyId: entry.id } : {})
   }
 }
 

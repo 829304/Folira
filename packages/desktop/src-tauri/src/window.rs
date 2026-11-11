@@ -126,7 +126,9 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
     let mut state = normalize(app, saved);
 
     if !has_saved_geometry {
-        let (width, height, x, y) = first_launch_geometry(app);
+        let min_width = config.min_width.unwrap_or(0.0).max(1.0);
+        let min_height = config.min_height.unwrap_or(0.0).max(1.0);
+        let (width, height, x, y) = first_launch_geometry(app, min_width, min_height);
         state.width = Some(width);
         state.height = Some(height);
         state.x = x;
@@ -212,12 +214,17 @@ fn fit_default_geometry(
     work_height: u32,
     scale: f64,
     margin: f64,
+    min_width: f64,
+    min_height: f64,
 ) -> (f64, f64, f64, f64) {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let usable_width = (f64::from(work_width) / scale - margin * 2.0).max(1.0);
     let usable_height = (f64::from(work_height) / scale - margin * 2.0).max(1.0);
-    let width = DEFAULT_WIDTH.min(usable_width);
-    let height = DEFAULT_HEIGHT.min(usable_height);
+    // The builder enforces these minimums after this calculation. Apply them
+    // before centring, or the real window grows past the work area while the
+    // top edge stays where the smaller rectangle would have put it.
+    let width = DEFAULT_WIDTH.min(usable_width).max(min_width);
+    let height = DEFAULT_HEIGHT.min(usable_height).max(min_height);
 
     let physical_width = width * scale;
     let physical_height = height * scale;
@@ -226,7 +233,11 @@ fn fit_default_geometry(
     (width, height, x, y)
 }
 
-fn first_launch_geometry(app: &AppHandle) -> (f64, f64, Option<f64>, Option<f64>) {
+fn first_launch_geometry(
+    app: &AppHandle,
+    min_width: f64,
+    min_height: f64,
+) -> (f64, f64, Option<f64>, Option<f64>) {
     let monitor = app
         .primary_monitor()
         .ok()
@@ -243,6 +254,8 @@ fn first_launch_geometry(app: &AppHandle) -> (f64, f64, Option<f64>, Option<f64>
         area.size.height,
         monitor.scale_factor(),
         FIRST_LAUNCH_MARGIN,
+        min_width,
+        min_height,
     );
     (width, height, Some(x), Some(y))
 }
@@ -683,14 +696,14 @@ mod geometry_tests {
 
     #[test]
     fn first_launch_default_fits_and_centres_in_the_work_area() {
-        let (width, height, x, y) = fit_default_geometry(0, 0, 1920, 1040, 1.0, 32.0);
+        let (width, height, x, y) = fit_default_geometry(0, 0, 1920, 1040, 1.0, 32.0, 550.0, 400.0);
         assert_eq!((width, height), (1440.0, 900.0));
         assert_eq!((x, y), (240.0, 70.0));
     }
 
     #[test]
     fn first_launch_shrinks_on_a_small_display() {
-        let (width, height, x, y) = fit_default_geometry(0, 0, 1366, 728, 1.0, 32.0);
+        let (width, height, x, y) = fit_default_geometry(0, 0, 1366, 728, 1.0, 32.0, 550.0, 400.0);
         assert_eq!((width, height), (1302.0, 664.0));
         assert_eq!((x, y), (32.0, 32.0));
     }
@@ -699,9 +712,19 @@ mod geometry_tests {
     fn first_launch_respects_high_dpi_work_area_units() {
         // 3840x2160 physical at 200% is 1920x1080 logical; the default fits,
         // so it is centred in the physical work area without being shrunk.
-        let (width, height, x, y) = fit_default_geometry(0, 0, 3840, 2080, 2.0, 32.0);
+        let (width, height, x, y) = fit_default_geometry(0, 0, 3840, 2080, 2.0, 32.0, 550.0, 400.0);
         assert_eq!((width, height), (1440.0, 900.0));
         assert_eq!((x, y), (480.0, 140.0));
+    }
+
+    #[test]
+    fn first_launch_applies_the_minimum_size_before_centring() {
+        // 1680x840 physical at 200% leaves 356 logical pixels vertically after
+        // the margin. The configured minimum is 400, so the real window is
+        // 800 physical high; centring the 356 rectangle would overflow by 24.
+        let (width, height, x, y) = fit_default_geometry(0, 0, 1680, 840, 2.0, 32.0, 550.0, 400.0);
+        assert_eq!((width, height), (776.0, 400.0));
+        assert_eq!((x, y), (64.0, 20.0));
     }
 
     #[test]

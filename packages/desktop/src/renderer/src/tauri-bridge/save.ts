@@ -30,6 +30,8 @@ export interface SaveOptions {
   revision?: number
   /** Path/encoding/save-option revision captured with the request. */
   stateRevision?: number
+  /** History entry id of the snapshot actually written to disk. */
+  historyId?: number
 }
 
 export interface UnsavedFile {
@@ -333,6 +335,7 @@ const saveDocumentNow = async(
   // actually written, while remaining dirty.
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
   const contentStale = !isDocumentRevisionCurrent(id, startRevision)
+  const savedHistoryId = options?.historyId
 
   const convertedEncoding = needsConversion
     ? { encoding: 'utf8', isBom: false }
@@ -341,7 +344,9 @@ const saveDocumentNow = async(
   if (overwrite) {
     if (contentStale) {
       if (convertedEncoding) {
-        dispatchLocal('mt::tab-saved', [id, convertedEncoding, false])
+        const receipt: unknown[] = [id, convertedEncoding, false]
+        if (typeof savedHistoryId === 'number') receipt.push(savedHistoryId)
+        dispatchLocal('mt::tab-saved', receipt)
         return null
       }
       dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
@@ -359,7 +364,8 @@ const saveDocumentNow = async(
         pathname: filePath,
         filename: pathe.basename(filePath),
         ...(convertedEncoding ? { encoding: convertedEncoding } : {}),
-        ...(contentStale ? { isSaved: false } : {})
+        ...(contentStale ? { isSaved: false } : {}),
+        ...(typeof savedHistoryId === 'number' ? { historyId: savedHistoryId } : {})
       }
     ])
     if (contentStale) return null

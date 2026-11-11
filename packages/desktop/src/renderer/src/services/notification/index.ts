@@ -59,7 +59,6 @@ interface NotificationService {
 }
 
 const TOAST_MARGIN = 16
-const TOAST_MIN_WIDTH = 240
 
 /**
  * Width tiers keyed by the editor's usable width, not the window width: the
@@ -76,8 +75,11 @@ export const toastWidthForEditor = (editorWidth: number): number => {
 export const toastWidthForAvailable = (editorWidth: number, viewportWidth: number): number => {
   const available = Number.isFinite(editorWidth) && editorWidth > 0 ? editorWidth : viewportWidth
   const tier = toastWidthForEditor(available)
+  // A hard lower bound would win over the editor/viewport limits below and let
+  // the toast cover the sidebar in a very narrow editor. Drop the tier all the
+  // way to the space that remains instead.
   return Math.max(
-    TOAST_MIN_WIDTH,
+    0,
     Math.min(tier, available - TOAST_MARGIN * 2, viewportWidth - TOAST_MARGIN * 2)
   )
 }

@@ -26,5 +26,6 @@ describe('responsive notification width', () => {
     expect(toastWidthForAvailable(340, 1280)).toBe(280)
     expect(toastWidthForAvailable(300, 1280)).toBe(268)
     expect(toastWidthForAvailable(300, 290)).toBe(258)
+    expect(toastWidthForAvailable(189, 600)).toBe(157)
   })
 })
