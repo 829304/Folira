@@ -69,6 +69,7 @@ interface PushTabNotificationPayload {
   tabId: string
   msg: string
   showConfirm?: boolean
+  confirmText?: string
   style?: string
   exclusiveType?: string
   action?: FileNotification['action']
@@ -280,6 +281,7 @@ export const useEditorStore = defineStore('editor', {
       const { tabId, msg } = data
       const action = data.action || defaultAction
       const showConfirm = data.showConfirm || false
+      const confirmText = data.confirmText
       const style = data.style || 'info'
       // Whether only one notification should exist.
       const exclusiveType = data.exclusiveType || ''
@@ -305,6 +307,7 @@ export const useEditorStore = defineStore('editor', {
       notifications.push({
         msg,
         showConfirm,
+        confirmText,
         style,
         exclusiveType,
         action

@@ -103,6 +103,8 @@ export interface IFileState {
 export interface FileNotification {
   msg: string
   showConfirm: boolean
+  /** Optional replacement for the generic OK label, such as "Retry". */
+  confirmText?: string
   style: string
   exclusiveType: string
   action: (status?: unknown) => void

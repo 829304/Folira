@@ -15,7 +15,7 @@
 // watcher, ripgrep, fonts and updater channels are stubbed to degrade
 // gracefully (warn + resolve) until their Rust handlers land.
 
-import { invoke } from '@tauri-apps/api/core'
+import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -60,6 +60,26 @@ import { abandonCloseRequest, closeWindow, closeWindowConfirm, installCloseGuard
 import { installFileDrop, installWindowEvents } from './window-events'
 import { resolveInitialTheme } from './theme'
 import { setLanguage, t } from '@/i18n'
+
+// WebView2 refuses `file:` images from an HTTP document origin. Muya resolves
+// local Markdown image paths to `file:` URLs for display; route those through
+// Tauri's asset protocol here while leaving the Markdown source unchanged.
+const installLocalImageResolver = (): void => {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
+  ;(window as unknown as {
+    __FOLIRA_RESOLVE_IMAGE_SRC__?: (src: string) => string
+  }).__FOLIRA_RESOLVE_IMAGE_SRC__ = (src: string): string => {
+    try {
+      const withoutScheme = src.replace(/^file:\/\//i, '')
+      const decoded = decodeURIComponent(withoutScheme)
+      const path = /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded
+      return convertFileSrc(path)
+    } catch {
+      return src
+    }
+  }
+}
+installLocalImageResolver()
 
 // -----------------------------------------------------------------------------
 // Invoke-channel → Rust command routing

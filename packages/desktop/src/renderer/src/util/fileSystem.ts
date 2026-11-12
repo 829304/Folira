@@ -1,5 +1,7 @@
 import dayjs from 'dayjs'
 
+import { dataUrlToFile } from './imageUpload'
+
 export type FileCreateType = 'file' | 'directory'
 export type PasteType = 'cut' | 'copy'
 export type HashType = 'sha1' | 'sha256' | 'sha512'
@@ -103,6 +105,25 @@ export const moveImageToFolder = async(
 
     return toResult(imagePath)
   }
+}
+
+/**
+ * Put an image on disk before an upload starts.
+ *
+ * The returned path is what the Markdown points at until the upload resolves,
+ * so an auto-save or close during the request leaves a usable local image
+ * behind. Callers pass a folder that {@link resolveFallbackImageFolder} chose.
+ */
+export const persistLocalImageCopy = async(
+  docPath: string | null | undefined,
+  image: string | File,
+  outputDir: string
+): Promise<string> => {
+  await window.fileUtils.ensureDir(outputDir)
+  const source = typeof image === 'string' && image.startsWith('data:')
+    ? dataUrlToFile(image)
+    : image
+  return moveImageToFolder(docPath || '', source, outputDir)
 }
 
 export interface UploadImagePreferences {

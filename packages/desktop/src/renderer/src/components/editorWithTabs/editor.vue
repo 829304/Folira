@@ -123,7 +123,25 @@ import Printer from '@/services/printService'
 import { SpellcheckerLanguageCommand } from '@/commands'
 import { SpellChecker } from '@/spellchecker'
 import { isOsx, animatedScrollTo } from '@/util'
-import { moveImageToFolder, uploadImage } from '@/util/fileSystem'
+import {
+  moveImageToFolder,
+  persistLocalImageCopy,
+  uploadImage,
+  type UploadImagePreferences
+} from '@/util/fileSystem'
+import { resolveFallbackImageFolder, uploadPreferencesSnapshot } from '@/util/imageUpload'
+import {
+  beginImageUploadRetry,
+  cancelImageUploadTasksForTab,
+  endImageUploadRetry,
+  createImageUploadTask,
+  imageUploadTabIds,
+  imageUploadTasksForTab,
+  releaseDetachedImageUploadTasks,
+  settleImageUploadTask,
+  type ImageUploadSource,
+  type ImageUploadTask
+} from '@/services/imageUploadTasks'
 import { guessClipboardFilePath } from '@/util/clipboard'
 import { getCssForOptions, getHtmlToc, type PdfCssOptions, type HtmlTocOptions } from '@/util/pdf'
 import { resolveTocHeadingElement } from '@/util/tocNavigation'
@@ -885,13 +903,252 @@ const imagePathAutoComplete = async (src: string) => {
   })
 }
 
+const imageUploadErrorMessage = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error)
+
+const imageTaskCanApply = (task: ImageUploadTask): boolean =>
+  !sourceCode.value && currentFile.value?.id === task.tabId && !!editor.value
+
+const applyImageTaskTarget = (task: ImageUploadTask, src: string): boolean => {
+  if (!imageTaskCanApply(task) || !src) return false
+  return !!editor.value.replaceImageByTarget(task.targetId, {
+    src,
+    alt: task.alt,
+    title: task.title
+  })
+}
+
+const discardImageTask = (task: ImageUploadTask, fallbackSrc = task.localSrc): void => {
+  task.status = 'discarded'
+  settleImageUploadTask(task, fallbackSrc)
+}
+
+const finishImageTaskLocally = (task: ImageUploadTask): void => {
+  if (task.status === 'done' || task.status === 'discarded') return
+
+  if (imageTaskCanApply(task)) {
+    if (applyImageTaskTarget(task, task.localSrc)) {
+      task.status = 'done'
+      settleImageUploadTask(task, task.localSrc)
+      return
+    }
+    discardImageTask(task)
+    return
+  }
+
+  // The target lives in a tab/source view that is not mounted right now.
+  // Keep the local image in the Markdown and let the activation flush finish
+  // the normal editor edit.
+  task.status = 'ready-local'
+  if (currentFile.value?.id !== task.tabId) {
+    settleImageUploadTask(task, task.localSrc)
+  }
+}
+
+const pushImageRetryNotification = (task: ImageUploadTask, message: string): void => {
+  editorStore.pushTabNotification({
+    tabId: task.tabId,
+    msg: t('notifications.imageUpload.failedMessage', { message }),
+    showConfirm: true,
+    confirmText: t('common.retry'),
+    style: 'warn',
+    exclusiveType: `image-upload:${task.taskId}`,
+    action: (status) => {
+      if (status) {
+        retryImageUpload(task).catch(() => undefined)
+      } else {
+        finishImageTaskLocally(task)
+      }
+    }
+  })
+}
+
+const targetGone = (task: ImageUploadTask, src: string): void => {
+  task.status = 'discarded'
+  settleImageUploadTask(task, src)
+  notice.notify({
+    title: t('notifications.imageUpload.failedTitle'),
+    type: 'warning',
+    message: t('notifications.imageUpload.targetGone')
+  })
+}
+
+const settleImageTaskSuccess = (task: ImageUploadTask, remoteSrc: string): void => {
+  // Kept separate from the callers so the notification and source-mode branches
+  // all use the same target rules.
+  if (applyImageTaskTarget(task, remoteSrc)) {
+    task.status = 'done'
+    task.finalSrc = remoteSrc
+    settleImageUploadTask(task, remoteSrc)
+    return
+  }
+  if (currentFile.value?.id === task.tabId && !sourceCode.value) {
+    targetGone(task, remoteSrc)
+    return
+  }
+  task.status = 'ready'
+  task.finalSrc = remoteSrc
+  if (currentFile.value?.id !== task.tabId) {
+    // The old engine target was destroyed by the tab switch. Settle its
+    // pending imageAction; activation applies the result through the new
+    // document via replaceImageByTarget.
+    settleImageUploadTask(task, remoteSrc)
+  }
+}
+
+const handleImageTaskSuccess = (task: ImageUploadTask, remoteSrc: string): void => {
+  if (task.status === 'discarded' || task.status === 'done') return
+  settleImageTaskSuccess(task, remoteSrc)
+}
+
+const handleImageTaskFailure = (task: ImageUploadTask, error: unknown): void => {
+  if (task.status === 'discarded' || task.status === 'done') return
+  task.status = 'retryable'
+  // The first attempt uses the user's original path; if that path is the
+  // problem, retry the local copy the document already shows.
+  if (task.localSrc && typeof task.localImage === 'string' && task.localImage !== task.localSrc) {
+    task.localImage = task.localSrc
+  }
+  const message = imageUploadErrorMessage(error)
+  pushImageRetryNotification(task, message)
+  // An active target keeps the imageAction promise pending deliberately: its
+  // loading alt is the stable target for retry/finalize. Once the tab is not
+  // active the old target is gone, so there is nothing useful to await.
+  if (currentFile.value?.id !== task.tabId) {
+    settleImageUploadTask(task, task.localSrc)
+  }
+}
+
+const uploadImageTask = async (task: ImageUploadTask): Promise<string> => {
+  try {
+    const remote = (await uploadImage(task.docPathname, task.localImage, task.preferences)) as string
+    handleImageTaskSuccess(task, remote)
+    return remote
+  } catch (error) {
+    handleImageTaskFailure(task, error)
+    throw error
+  }
+}
+
+const retryImageUpload = async (task: ImageUploadTask): Promise<void> => {
+  if (!beginImageUploadRetry(task)) return
+  try {
+    const remote = (await uploadImage(task.docPathname, task.localImage, task.preferences)) as string
+    settleImageTaskSuccess(task, remote)
+  } catch (error) {
+    task.status = 'retryable'
+    pushImageRetryNotification(task, imageUploadErrorMessage(error))
+  } finally {
+    endImageUploadRetry(task)
+  }
+}
+
+const startTargetedImageUpload = async (options: {
+  image: ImageUploadSource
+  tabId: string
+  targetId: string
+  alt: string
+  title: string
+  docPathname: string
+  fallbackFolder: string
+  preferences: UploadImagePreferences
+}): Promise<string> => {
+  let localImage: ImageUploadSource = options.image
+  let localSrc = ''
+  try {
+    localSrc = await persistLocalImageCopy(
+      options.docPathname,
+      options.image,
+      options.fallbackFolder
+    )
+    // Keep a real filesystem path as the upload source so PicGo receives the
+    // user's original path (including Unicode and spaces). Clipboard bitmaps
+    // and Files only exist in the renderer, so they upload the local copy.
+    if (typeof options.image !== 'string' || options.image.startsWith('data:')) {
+      localImage = localSrc
+    }
+  } catch {
+    // Keep the original path/data URL visible; the upload can still use it,
+    // and a failure notification still offers a retry.
+    if (typeof options.image === 'string') localSrc = options.image
+  }
+
+  if (localSrc && editor.value) {
+    // The placeholder DOM can be one frame behind the imageAction call, and a
+    // fast tab switch detaches it. Either way the upload still belongs to the
+    // target: normal completion or activation will resolve it by targetId.
+    const showLocalCopy = (): boolean => !!editor.value?.replaceImageByTarget(options.targetId, {
+      src: localSrc,
+      alt: options.targetId,
+      title: options.title
+    })
+    if (!showLocalCopy()) requestAnimationFrame(showLocalCopy)
+  }
+
+  const task = createImageUploadTask({
+    taskId: options.targetId,
+    tabId: options.tabId,
+    targetId: options.targetId,
+    alt: options.alt,
+    title: options.title,
+    localImage,
+    localSrc,
+    docPathname: options.docPathname,
+    preferences: options.preferences
+  })
+  // The engine awaits this promise; it remains pending while a failed upload
+  // is waiting for the user's retry/discard choice.
+  uploadImageTask(task).catch(() => undefined)
+  return task.promise
+}
+
+const flushImageTasksForTab = (tabId: string): void => {
+  if (sourceCode.value || currentFile.value?.id !== tabId || !editor.value) return
+  for (const task of imageUploadTasksForTab(tabId)) {
+    if (task.status !== 'ready' && task.status !== 'ready-local') continue
+    const src = task.status === 'ready' ? task.finalSrc ?? '' : task.localSrc
+    if (applyImageTaskTarget(task, src)) {
+      task.status = 'done'
+      task.finalSrc = src
+      settleImageUploadTask(task, src)
+    } else {
+      // The user removed/replaced the image while the task was in flight.
+      discardImageTask(task, src)
+    }
+  }
+}
+
+const cancelImageTaskIfTabClosed = (tabIds: Set<string>): void => {
+  for (const tabId of imageUploadTabIds()) {
+    if (!tabIds.has(tabId)) cancelImageUploadTasksForTab(tabId)
+  }
+}
+
+watch(
+  () => tabs.value.map((tab) => tab.id),
+  (ids) => {
+    cancelImageTaskIfTabClosed(new Set(ids))
+  }
+)
+
+watch(sourceCode, (isSource) => {
+  if (isSource) return
+  nextTick(() => {
+    const id = currentFile.value?.id
+    if (id) flushImageTasksForTab(id)
+  })
+})
+
 const imageAction = async (
   image: string | File,
   id: string | null,
-  alt: string = ''
+  alt: string = '',
+  targetId: string | null = null,
+  title: string = ''
 ): Promise<string> => {
   // TODO(Refactor): Refactor this method.
   if (!currentFile.value) return ''
+  const originTabId = currentFile.value.id
   const { filename, pathname: currentPathname } = currentFile.value
 
   // Figure out the current working directory.
@@ -920,26 +1177,47 @@ const imageAction = async (
   const resolvedImageRelativeFullDirectoryPath = relativeBasePath
     ? window.path.join(relativeBasePath, resolvedImageRelativeDirectoryName)
     : null // /root/dir/assets
+  const uploadFallbackFolder = resolveFallbackImageFolder(currentPathname, {
+    imageFolderPath: resolvedGlobalImageFolderPath,
+    imageRelativeDirectoryName: resolvedImageRelativeDirectoryName,
+    basePath: relativeBasePath || (currentPathname ? window.path.dirname(currentPathname) : ''),
+    userDataPath: window.electron.paths?.userData
+  })
   let destImagePath = ''
   switch (imageInsertAction.value) {
     case 'upload': {
+      if (targetId && !sourceCode.value) {
+        destImagePath = await startTargetedImageUpload({
+          image,
+          tabId: originTabId,
+          targetId,
+          alt,
+          title,
+          docPathname: currentPathname,
+          fallbackFolder: uploadFallbackFolder,
+          preferences: uploadPreferencesSnapshot(
+            preferencesStore.$state as unknown as UploadImagePreferences
+          )
+        })
+        break
+      }
       try {
         // Pass the full preferences state object to avoid dereferencing non-existent .value
         destImagePath = (await uploadImage(
           currentPathname,
           image,
-          preferencesStore.$state as unknown as import('@/util/fileSystem').UploadImagePreferences
+          preferencesStore.$state as unknown as UploadImagePreferences
         )) as string
       } catch (err) {
         notice.notify({
           title: t('notifications.uploadImageTitle'),
           type: 'warning',
-          message: err as string
+          message: imageUploadErrorMessage(err)
         })
         destImagePath = (await moveImageToFolder(
           currentPathname,
           image,
-          resolvedGlobalImageFolderPath
+          uploadFallbackFolder
         )) as string
       }
       break
@@ -1003,12 +1281,17 @@ const imageAction = async (
   return destImagePath
 }
 
-// Adapt the engine's `imageAction` contract (`{ src, alt, title }`) to the
-// desktop's `imageAction(image, id, alt)`. The engine handles a single inline
-// image edit (no `id` round-trip / source-mode bus event), so we pass `null`
-// for `id`.
-const muyaImageAction = (state: { src: string; alt?: string; title?: string }): Promise<string> =>
-  imageAction(state.src, null, state.alt ?? '')
+// Adapt the engine's `imageAction` contract (`{ src, alt, title, targetId }`)
+// to the desktop's `imageAction(image, id, alt, targetId, title)`. The engine
+// handles a single inline image edit (no `id` round-trip / source-mode bus
+// event), so we pass `null` for `id`.
+const muyaImageAction = (state: {
+  src: string
+  alt?: string
+  title?: string
+  targetId?: string
+}): Promise<string> =>
+  imageAction(state.src, null, state.alt ?? '', state.targetId ?? null, state.title ?? '')
 
 const imagePathPicker = () => {
   return editorStore.ASK_FOR_IMAGE_PATH()
@@ -1540,6 +1823,7 @@ const handleFileChange = (payload: unknown) => {
   const container = getScrollContainer()
   if (!container) return
 
+  let contentChangeKind: 'source' | 'reload' | 'tab' | null = null
   if (typeof newMarkdown === 'string') {
     // Returning from source-code mode: the WYSIWYG engine is never unmounted
     // while source mode is up (index.vue overlays it via `v-if`), so it still
@@ -1562,6 +1846,7 @@ const handleFileChange = (payload: unknown) => {
       isIndexCursor(muyaIndexCursor) && !newCursor && payloadHistory == null
 
     if (isSourceModeHandoff) {
+      contentChangeKind = 'source'
       // Record the bulk source-mode edit as a single undo boundary. When the
       // document is unchanged this is a no-op (returns false) and the existing
       // history/content already match — either way the caret still needs
@@ -1573,6 +1858,7 @@ const handleFileChange = (payload: unknown) => {
       // WYSIWYG caret lands where the source-mode cursor was (PG2).
       editor.value.setCursorByOffset(muyaIndexCursor)
     } else if (isReload) {
+      contentChangeKind = 'reload'
       // External disk reload (`loadChange`): the tab is already the live engine
       // document, so record the new on-disk content as a SINGLE invertible undo
       // boundary via `replaceContent` (legacy muyajs full-state-snapshot parity)
@@ -1595,6 +1881,7 @@ const handleFileChange = (payload: unknown) => {
         applyCursor(editor.value, newCursor)
       }
     } else {
+      contentChangeKind = 'tab'
       // Tab switch / programmatic content swap: `setContent` replaces the
       // document and clears history, so restore the real engine history (kept
       // per-tab) afterwards — preserves undo/redo on in-session tab switch. The
@@ -1637,6 +1924,11 @@ const handleFileChange = (payload: unknown) => {
     container.style.visibility = 'visible'
     container.style.pointerEvents = 'auto'
     scrollToCursor(0)
+  }
+
+  if (id) {
+    if (contentChangeKind !== 'source') releaseDetachedImageUploadTasks(id)
+    flushImageTasksForTab(id)
   }
 }
 

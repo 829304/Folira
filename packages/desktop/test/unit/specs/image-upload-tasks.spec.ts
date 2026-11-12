@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import {
+  beginImageUploadRetry,
+  cancelImageUploadTask,
+  cancelImageUploadTasksForTab,
+  clearImageUploadTasks,
+  createImageUploadTask,
+  endImageUploadRetry,
+  imageUploadTasksForTab,
+  releaseDetachedImageUploadTasks,
+  settleImageUploadTask
+} from '@/services/imageUploadTasks'
+import { persistLocalImageCopy } from '@/util/fileSystem'
+import type { UploadImagePreferences } from '@/util/fileSystem'
+import {
+  dataUrlToFile,
+  resolveFallbackImageFolder
+} from '@/util/imageUpload'
+
+const preferences: UploadImagePreferences = { currentUploader: 'picgo', cliScript: '' }
+
+const taskInput = (targetId: string, tabId = 'tab-a') => ({
+  taskId: targetId,
+  tabId,
+  targetId,
+  alt: '',
+  title: '',
+  localImage: `/tmp/${targetId}.png`,
+  localSrc: `/tmp/${targetId}.png`,
+  docPathname: '/tmp/doc.md',
+  preferences
+})
+
+beforeEach(() => {
+  clearImageUploadTasks()
+  const w = window as unknown as {
+    path?: {
+      sep: string
+      join: (...parts: string[]) => string
+      dirname: (path: string) => string
+    }
+    electron?: { paths?: { userData?: string } }
+  }
+  w.path = {
+    sep: '/',
+    join: (...parts: string[]) => parts.filter(Boolean).join('/'),
+    dirname: (path: string) => path.split('/').slice(0, -1).join('/') || '/'
+  }
+  w.electron = { paths: { userData: 'C:/Users/me/AppData/Folira' } }
+})
+
+afterEach(() => {
+  clearImageUploadTasks()
+})
+
+describe('image upload task state', () => {
+  it('keeps two images in the same tab as independent tasks', async() => {
+    const first = createImageUploadTask(taskInput('loading-a'))
+    const second = createImageUploadTask(taskInput('loading-b'))
+
+    expect(await Promise.race([
+      first.promise.then(() => 'first'),
+      Promise.resolve('pending')
+    ])).toBe('pending')
+    expect(imageUploadTasksForTab('tab-a')).toHaveLength(2)
+
+    settleImageUploadTask(second, 'https://cdn/second.png')
+    settleImageUploadTask(first, 'https://cdn/first.png')
+
+    await expect(first.promise).resolves.toBe('https://cdn/first.png')
+    await expect(second.promise).resolves.toBe('https://cdn/second.png')
+  })
+
+  it('settles a pending imageAction only once', async() => {
+    const task = createImageUploadTask(taskInput('loading-a'))
+    settleImageUploadTask(task, 'https://cdn/first.png')
+    settleImageUploadTask(task, 'https://cdn/other.png')
+
+    await expect(task.promise).resolves.toBe('https://cdn/first.png')
+    expect(task.finalSrc).toBeNull()
+  })
+
+  it('releases retryable tasks whose editor target was replaced by a tab switch', async() => {
+    const activeFailure = createImageUploadTask(taskInput('loading-a', 'tab-a'))
+    const backgroundFailure = createImageUploadTask(taskInput('loading-b', 'tab-b'))
+    activeFailure.status = 'retryable'
+    backgroundFailure.status = 'retryable'
+
+    releaseDetachedImageUploadTasks('tab-a')
+
+    // The active tab keeps its pending promise: its target is still alive and
+    // the user can choose retry/discard.
+    expect(activeFailure.settled).toBe(false)
+    // The other tab's old engine target is gone after setContent.
+    expect(backgroundFailure.settled).toBe(true)
+    await expect(backgroundFailure.promise).resolves.toBe('/tmp/loading-b.png')
+  })
+
+  it('allows only one retry request per image', () => {
+    const task = createImageUploadTask(taskInput('loading-a'))
+    task.status = 'retryable'
+
+    expect(beginImageUploadRetry(task)).toBe(true)
+    expect(beginImageUploadRetry(task)).toBe(false)
+    endImageUploadRetry(task)
+    expect(beginImageUploadRetry(task)).toBe(true)
+  })
+
+  it('cancels every task for a closed tab', async() => {
+    const first = createImageUploadTask(taskInput('loading-a'))
+    const second = createImageUploadTask(taskInput('loading-b', 'tab-b'))
+
+    cancelImageUploadTasksForTab('tab-a')
+
+    expect(first.status).toBe('discarded')
+    await expect(first.promise).resolves.toBe('/tmp/loading-a.png')
+    expect(imageUploadTasksForTab('tab-a')).toHaveLength(0)
+
+    cancelImageUploadTask(second)
+    await expect(second.promise).resolves.toBe('/tmp/loading-b.png')
+  })
+})
+
+describe('image upload local paths', () => {
+  it('uses a configured image folder first', () => {
+    expect(resolveFallbackImageFolder('/docs/note.md', {
+      imageFolderPath: '/pictures',
+      imageRelativeDirectoryName: 'assets',
+      basePath: '/project',
+      userDataPath: 'C:/Users/me/AppData/Folira'
+    })).toBe('/pictures')
+  })
+
+  it('puts a saved document image beside the document by default', () => {
+    expect(resolveFallbackImageFolder('/docs/note.md', {
+      imageRelativeDirectoryName: 'assets',
+      basePath: '/docs'
+    })).toBe('/docs/assets')
+  })
+
+  it('puts an untitled document image into userData/images', () => {
+    expect(resolveFallbackImageFolder(null, {
+      userDataPath: 'C:/Users/me/AppData/Folira'
+    })).toBe('C:/Users/me/AppData/Folira/images')
+  })
+
+  it('writes a File copy into the upload fallback folder', async() => {
+    const ensureDir = vi.fn(async(_path: string) => undefined)
+    const writeFile = vi.fn(async(_path: string, _data: Uint8Array) => undefined)
+    ;(window as unknown as {
+      fileUtils: { ensureDir: typeof ensureDir; writeFile: typeof writeFile }
+    }).fileUtils = { ensureDir, writeFile }
+
+    const file = new File([new Uint8Array([1, 2, 3])], 'shot image.png')
+    const result = await persistLocalImageCopy('/docs/note.md', file, '/docs/assets')
+
+    expect(ensureDir).toHaveBeenCalledWith('/docs/assets')
+    expect(writeFile).toHaveBeenCalledTimes(1)
+    expect(writeFile.mock.calls[0][0]).toMatch(/^\/docs\/assets\/.+shot image\.png$/)
+    expect(result).toMatch(/^\/docs\/assets\/.+shot image\.png$/)
+  })
+
+  it('decodes a base64 data URL into a named image file', async() => {
+    const file = dataUrlToFile(
+      'data:image/png;base64,' + window.btoa(String.fromCharCode(137, 80, 78, 71)),
+      'clipboard'
+    )
+    expect(file.name).toBe('clipboard.png')
+    expect(file.type).toBe('image/png')
+    expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]))
+  })
+})

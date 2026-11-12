@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 # `devtools` keeps the WebView inspector (F12 / right-click → Inspect) available
 # in release builds too, so the renderer console is reachable while the Tauri
 # migration is still being verified.
-tauri = { version = "2", features = ["devtools"] }
+tauri = { version = "2", features = ["devtools", "protocol-asset"] }
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
