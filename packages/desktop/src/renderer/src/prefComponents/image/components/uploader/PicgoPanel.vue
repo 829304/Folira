@@ -68,6 +68,7 @@ const errorMessage = ref<string | null>(null)
 const testing = ref(false)
 
 const statusText = computed((): string => {
+  if (verifiedUrl.value) return t('preferences.image.uploader.picgoServer.uploadVerified')
   if (phase.value === 'checking') return t('preferences.image.uploader.picgoServer.checking')
   if (phase.value === 'reachable') return t('preferences.image.uploader.picgoServer.portReachable')
   return t('preferences.image.uploader.picgoServer.portUnreachable')
