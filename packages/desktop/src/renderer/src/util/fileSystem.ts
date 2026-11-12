@@ -1,5 +1,3 @@
-import dayjs from 'dayjs'
-
 import { dataUrlToFile } from './imageUpload'
 
 export type FileCreateType = 'file' | 'directory'
@@ -95,12 +93,14 @@ export const moveImageToFolder = async(
     }
   } else {
     const file = image as File
-    const imagePath = window.path.join(
-      outputDir,
-      `${dayjs().format('YYYY-MM-DD-HH-mm-ss')}-${file.name}`
-    )
-
     const buffer = new Uint8Array(await file.arrayBuffer())
+    // Clipboard screenshots share a name such as `image.png`; a timestamp with
+    // one-second precision made two pastes in the same second overwrite one
+    // another. The content hash keeps different pixels apart (and deduplicates
+    // genuinely identical images).
+    const hash = await getHash(buffer, 'binary', 'sha1')
+    const safeName = window.path.basename(file.name) || 'image.png'
+    const imagePath = window.path.join(outputDir, `${hash}-${safeName}`)
     await window.fileUtils.writeFile(imagePath, buffer)
 
     return toResult(imagePath)

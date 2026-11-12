@@ -909,14 +909,17 @@ const imageUploadErrorMessage = (error: unknown): string =>
 const imageTaskCanApply = (task: ImageUploadTask): boolean =>
   !sourceCode.value && currentFile.value?.id === task.tabId && !!editor.value
 
-const applyImageTaskTarget = (task: ImageUploadTask, src: string): boolean => {
+const applyImageTaskSource = (task: ImageUploadTask, src: string, alt: string): boolean => {
   if (!imageTaskCanApply(task) || !src) return false
   return !!editor.value.replaceImageByTarget(task.targetId, {
     src,
-    alt: task.alt,
+    alt,
     title: task.title
   })
 }
+
+const applyImageTaskTarget = (task: ImageUploadTask, src: string): boolean =>
+  applyImageTaskSource(task, src, task.alt)
 
 const discardImageTask = (task: ImageUploadTask, fallbackSrc = task.localSrc): void => {
   task.status = 'discarded'
@@ -1111,6 +1114,13 @@ const startTargetedImageUpload = async (options: {
 const flushImageTasksForTab = (tabId: string): void => {
   if (sourceCode.value || currentFile.value?.id !== tabId || !editor.value) return
   for (const task of imageUploadTasksForTab(tabId)) {
+    // The local copy may have finished while this tab was inactive. Put it in
+    // the document before any save while keeping the target marker for the
+    // still-pending upload.
+    if ((task.status === 'uploading' || task.status === 'retryable') && task.localSrc) {
+      applyImageTaskSource(task, task.localSrc, task.targetId)
+      continue
+    }
     if (task.status !== 'ready' && task.status !== 'ready-local') continue
     const src = task.status === 'ready' ? task.finalSrc ?? '' : task.localSrc
     if (applyImageTaskTarget(task, src)) {

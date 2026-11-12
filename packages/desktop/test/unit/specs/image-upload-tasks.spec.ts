@@ -39,13 +39,15 @@ beforeEach(() => {
       sep: string
       join: (...parts: string[]) => string
       dirname: (path: string) => string
+      basename: (path: string) => string
     }
     electron?: { paths?: { userData?: string } }
   }
   w.path = {
     sep: '/',
     join: (...parts: string[]) => parts.filter(Boolean).join('/'),
-    dirname: (path: string) => path.split('/').slice(0, -1).join('/') || '/'
+    dirname: (path: string) => path.split('/').slice(0, -1).join('/') || '/',
+    basename: (path: string) => path.split('/').pop() || path
   }
   w.electron = { paths: { userData: 'C:/Users/me/AppData/Folira' } }
 })
@@ -163,6 +165,21 @@ describe('image upload local paths', () => {
     expect(writeFile).toHaveBeenCalledTimes(1)
     expect(writeFile.mock.calls[0][0]).toMatch(/^\/docs\/assets\/.+shot image\.png$/)
     expect(result).toMatch(/^\/docs\/assets\/.+shot image\.png$/)
+  })
+
+  it('does not overwrite two same-named screenshots pasted in the same second', async() => {
+    const writeFile = vi.fn(async(_path: string, _data: Uint8Array) => undefined)
+    ;(window as unknown as {
+      fileUtils: { ensureDir: () => Promise<void>; writeFile: typeof writeFile }
+    }).fileUtils = { ensureDir: async() => undefined, writeFile }
+
+    const first = new File([new Uint8Array([1, 2, 3])], 'image.png')
+    const second = new File([new Uint8Array([4, 5, 6])], 'image.png')
+    const firstPath = await persistLocalImageCopy('/docs/note.md', first, '/docs/assets')
+    const secondPath = await persistLocalImageCopy('/docs/note.md', second, '/docs/assets')
+
+    expect(firstPath).not.toBe(secondPath)
+    expect(writeFile).toHaveBeenCalledTimes(2)
   })
 
   it('decodes a base64 data URL into a named image file', async() => {
