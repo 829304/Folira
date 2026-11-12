@@ -18,8 +18,8 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    utils::config::Color, AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime,
-    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    utils::config::Color, AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize,
+    Runtime, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::paths::DataRoot;
@@ -179,20 +179,35 @@ fn constrain_saved_geometry(
 /// `preferences.json.theme` is only written after `applyThemeSet` succeeds, so
 /// it is a better native pre-paint hint than a hovered preview. The generated
 /// map keeps the colour list in lockstep with the renderer manifest.
-fn stored_theme_background(data: &DataRoot) -> Option<Color> {
+fn stored_theme_id(data: &DataRoot) -> Option<String> {
     let cached = std::fs::read_to_string(data.splash_theme()).ok();
     let preference_text = std::fs::read_to_string(data.preferences()).ok();
     let preference: Option<serde_json::Value> = preference_text
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok());
-    let theme = cached
+    cached
         .as_deref()
         .map(str::trim)
         .filter(|theme| !theme.is_empty())
-        .or_else(|| preference.as_ref()?.get("theme")?.as_str())?;
+        .map(str::to_owned)
+        .or_else(|| preference.as_ref()?.get("theme")?.as_str().map(str::to_owned))
+}
+
+fn stored_theme_background(data: &DataRoot) -> Option<Color> {
+    let theme = stored_theme_id(data)?;
     let backgrounds: HashMap<String, String> =
         serde_json::from_str(include_str!("splash-themes.json")).ok()?;
-    backgrounds.get(theme)?.parse().ok()
+    backgrounds.get(&theme)?.parse().ok()
+}
+
+/// The theme id the native process resolved, exposed to the blocking splash
+/// script before the renderer can read its own localStorage cache.
+fn splash_init_script(data: &DataRoot) -> Option<String> {
+    let theme = stored_theme_id(data)?;
+    Some(format!(
+        "window.__FOLIRA_SPLASH_THEME__ = {};",
+        serde_json::to_string(&theme).ok()?
+    ))
 }
 
 /// Paint the native surface before the document paints.
@@ -297,6 +312,9 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
     if let Some(background) = stored_theme_background(data) {
         builder = builder.background_color(background);
     }
+    if let Some(script) = splash_init_script(data) {
+        builder = builder.initialization_script(script);
+    }
 
     if let (Some(width), Some(height)) = (state.width, state.height) {
         builder = builder.inner_size(width, height);
@@ -316,6 +334,15 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
     if let (Some(x), Some(y)) = (state.x, state.y) {
         if is_on_a_monitor(app, x, y) {
             let _ = window.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+        }
+    }
+    // Tao can keep the creation monitor's physical size across a mixed-DPI move
+    // when Windows does not redraw window contents while dragging. Re-apply the
+    // logical size after the move so it is converted with the target monitor's
+    // DPI before the hidden window is shown.
+    if !state.fullscreen && !state.maximized {
+        if let (Some(width), Some(height)) = (state.width, state.height) {
+            let _ = window.set_size(LogicalSize::new(width, height));
         }
     }
 
@@ -794,6 +821,9 @@ pub async fn open_settings_window(app: AppHandle, url: String) -> Result<(), Str
     if let Some(background) = stored_theme_background(&data) {
         builder = builder.background_color(background);
     }
+    if let Some(script) = splash_init_script(&data) {
+        builder = builder.initialization_script(script);
+    }
     let window = builder.build().map_err(|error| error.to_string())?;
 
     // Centring is cosmetic: a window placed by the OS default is still usable,
@@ -1052,6 +1082,7 @@ mod geometry_tests {
         };
 
         assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x2c, 0x34, 255)));
+        assert!(splash_init_script(&data).unwrap().contains("one-dark"));
 
         // A later successful apply caches its id in the data root; it must win
         // over the older preference until that preference is updated.

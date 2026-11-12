@@ -50,7 +50,7 @@
   }
 
   try {
-    const id = window.localStorage.getItem('mt-tauri-theme')
+    const id = window.__FOLIRA_SPLASH_THEME__ || window.localStorage.getItem('mt-tauri-theme')
     const theme = id && Object.prototype.hasOwnProperty.call(THEMES, id) ? THEMES[id] : null
     if (!theme) return
 

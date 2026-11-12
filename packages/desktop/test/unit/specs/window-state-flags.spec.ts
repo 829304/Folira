@@ -94,6 +94,16 @@ describe('window state', () => {
     expect(window).toContain('STATE_VERSION')
   })
 
+  it('re-applies the logical size after moving across a mixed-DPI boundary', () => {
+    // Tao can retain the creation monitor's physical size when the window is
+    // moved to a different DPI without redraw-on-drag; the post-move set_size
+    // makes the target DPI convert the intended logical size.
+    const create = window.slice(window.indexOf('pub fn create('), window.indexOf('pub fn save('))
+    const position = create.indexOf('set_position(')
+    const size = create.indexOf('set_size(LogicalSize::new(')
+    expect(size).toBeGreaterThan(position)
+  })
+
   it('saves while the renderer can still measure the window', () => {
     // The editor closes through `destroy()`, which raises no close request;
     // `RunEvent::Exit` then finds nothing to measure. The renderer asks for the

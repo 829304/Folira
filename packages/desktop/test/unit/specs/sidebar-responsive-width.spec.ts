@@ -26,6 +26,7 @@ import {
   sideBarWidthLimit,
   useLayoutStore
 } from '@/store/layout'
+import { attachSidebarDrag } from '@/components/sideBar/drag'
 
 const RENDERER = resolve(__dirname, '../../../src/renderer/src')
 const readSource = (relativePath: string): string =>
@@ -141,6 +142,79 @@ describe('effectiveSideBarWidth', () => {
   })
 })
 
+describe('sidebar drag events', () => {
+  it('does not persist the capped width on a vertical-only handle movement', () => {
+    layoutStore.LISTEN_FOR_VIEWPORT()
+    setViewportWidth(550)
+    window.dispatchEvent(new Event('resize'))
+    layoutStore.SET_SIDE_BAR_WIDTH(480)
+    layoutStore.$patch({ showSideBar: true, rightColumn: 'files' })
+    expect(layoutStore.effectiveSideBarWidth).toBe(230)
+
+    const handle = document.createElement('div')
+    document.body.appendChild(handle)
+    const onCommit = vi.fn((width: number) => layoutStore.CHANGE_SIDE_BAR_WIDTH(width))
+    const detach = attachSidebarDrag(handle, {
+      minWidth: 220,
+      getStartWidth: () => layoutStore.effectiveSideBarWidth,
+      onStart: vi.fn(),
+      onPreview: vi.fn(),
+      onCommit,
+      onCancel: vi.fn(),
+      onEnd: vi.fn()
+    })
+
+    handle.dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 230, clientY: 100 })
+    )
+    document.dispatchEvent(
+      new MouseEvent('mousemove', { bubbles: true, clientX: 230, clientY: 110 })
+    )
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(layoutStore.sideBarWidth).toBe(480)
+    expect(localStorage.getItem('side-bar-width')).toBe('480')
+
+    detach()
+    handle.remove()
+  })
+
+  it('commits only when the pointer actually moves horizontally', () => {
+    layoutStore.LISTEN_FOR_VIEWPORT()
+    setViewportWidth(900)
+    layoutStore.SET_SIDE_BAR_WIDTH(280)
+    layoutStore.$patch({ showSideBar: true, rightColumn: 'files' })
+
+    const handle = document.createElement('div')
+    document.body.appendChild(handle)
+    const onCommit = vi.fn((width: number) => layoutStore.CHANGE_SIDE_BAR_WIDTH(width))
+    const detach = attachSidebarDrag(handle, {
+      minWidth: 220,
+      getStartWidth: () => layoutStore.effectiveSideBarWidth,
+      onStart: vi.fn(),
+      onPreview: vi.fn(),
+      onCommit,
+      onCancel: vi.fn(),
+      onEnd: vi.fn()
+    })
+
+    handle.dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 280, clientY: 100 })
+    )
+    document.dispatchEvent(
+      new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 100 })
+    )
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+
+    expect(onCommit).toHaveBeenCalledWith(300)
+    expect(layoutStore.sideBarWidth).toBe(300)
+
+    detach()
+    handle.remove()
+  })
+})
+
 describe('window measurement wiring', () => {
   it('starts viewport tracking from app.vue after the layout listeners', () => {
     const app = readSource('pages/app.vue')
@@ -155,10 +229,11 @@ describe('window measurement wiring', () => {
     const sideBar = readSource('components/sideBar/index.vue')
 
     expect(sideBar).toMatch(/layoutStore\.clampSideBarWidth\(sideBarViewWidth\.value\)/)
-    expect(sideBar).toMatch(/startWidth = finalSideBarWidth\.value/)
+    expect(sideBar).toMatch(/attachSidebarDrag\(/)
     expect(sideBar).toMatch(/if \(!isDragging\)[\s\S]*sideBarViewWidth\.value = \+width/)
-    expect(sideBar).toMatch(/dragMoved = false/)
-    expect(sideBar).toMatch(/if \(!dragMoved\)/)
+    const drag = readSource('components/sideBar/drag.ts')
+    expect(drag).toMatch(/event\.clientX === startX/)
+    expect(drag).toMatch(/if \(!movedHorizontally\)/)
   })
 
   it('keeps the editor and its notifications on effectiveSideBarWidth', () => {

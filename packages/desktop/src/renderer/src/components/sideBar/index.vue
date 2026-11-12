@@ -47,12 +47,13 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { MIN_SIDE_BAR_WIDTH, useLayoutStore } from '@/store/layout'
 import { useProjectStore } from '@/store/project'
 import { useEditorStore } from '@/store/editor'
 
 import { sideBarIcons, sideBarBottomIcons } from './help'
+import { attachSidebarDrag } from './drag'
 import Tree from './tree.vue'
 import SideBarSearch from './search.vue'
 import Toc from './toc.vue'
@@ -72,7 +73,7 @@ const { rightColumn, showSideBar, sideBarWidth } = storeToRefs(layoutStore)
 // rewrite the preference.
 const sideBarViewWidth = ref<number>(+sideBarWidth.value)
 let isDragging = false
-let dragMoved = false
+let detachDrag: (() => void) | null = null
 
 // The preference can also change outside a drag (session restore, another
 // window, an icon toggle). Mirror it into the preview whenever no drag owns it.
@@ -93,47 +94,35 @@ onMounted(() => {
   nextTick(() => {
     const dragBarEl = dragBar.value
     if (!dragBarEl) return
-    let startX = 0
-    let currentSideBarWidth = finalSideBarWidth.value
-    let startWidth = currentSideBarWidth
-
     sideBarViewWidth.value = +sideBarWidth.value
-
-    const mouseUpHandler = (): void => {
-      isDragging = false
-      document.removeEventListener('mousemove', mouseMoveHandler, false)
-      document.removeEventListener('mouseup', mouseUpHandler, false)
-      if (!dragMoved) {
-        sideBarViewWidth.value = +sideBarWidth.value
-        return
-      }
-      layoutStore.CHANGE_SIDE_BAR_WIDTH(
-        currentSideBarWidth < MIN_SIDE_BAR_WIDTH ? MIN_SIDE_BAR_WIDTH : currentSideBarWidth
-      )
-    }
-
-    const mouseMoveHandler = (event: MouseEvent): void => {
-      dragMoved = true
-      const offset = event.clientX - startX
-      currentSideBarWidth = startWidth + offset
-      sideBarViewWidth.value = currentSideBarWidth
-    }
-
-    const mouseDownHandler = (event: MouseEvent): void => {
-      startX = event.clientX
+    detachDrag = attachSidebarDrag(dragBarEl, {
+      minWidth: MIN_SIDE_BAR_WIDTH,
       // The handle sits at the rendered edge, which the viewport cap may have
       // pulled in from the stored preference: drag from what is on screen so
-      // the sidebar does not jump on the first mousemove.
-      startWidth = finalSideBarWidth.value
-      currentSideBarWidth = startWidth
-      dragMoved = false
-      isDragging = true
-      document.addEventListener('mousemove', mouseMoveHandler, false)
-      document.addEventListener('mouseup', mouseUpHandler, false)
-    }
-
-    dragBarEl.addEventListener('mousedown', mouseDownHandler, false)
+      // the sidebar does not jump on the first horizontal move.
+      getStartWidth: () => finalSideBarWidth.value,
+      onStart: () => {
+        isDragging = true
+      },
+      onPreview: (width) => {
+        sideBarViewWidth.value = width
+      },
+      onCancel: () => {
+        sideBarViewWidth.value = +sideBarWidth.value
+      },
+      onCommit: (width) => {
+        layoutStore.CHANGE_SIDE_BAR_WIDTH(width)
+      },
+      onEnd: () => {
+        isDragging = false
+      }
+    })
   })
+})
+
+onBeforeUnmount(() => {
+  detachDrag?.()
+  detachDrag = null
 })
 
 const handleLeftIconClick = (name: string): void => {

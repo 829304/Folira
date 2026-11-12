@@ -177,7 +177,7 @@ describe('splash palette generation', () => {
   })
 
   it('is a classic script that reads the cache and only styles the document', () => {
-    expect(script).toContain("window.localStorage.getItem('mt-tauri-theme')")
+    expect(script).toContain("window.__FOLIRA_SPLASH_THEME__ || window.localStorage.getItem('mt-tauri-theme')")
     expect(script).toContain("setProperty('--splash-bg'")
     expect(script).toContain("setProperty('--splash-track'")
     expect(script).toContain("setProperty('color-scheme'")
@@ -195,6 +195,17 @@ describe('splash palette runtime', () => {
     }
     rootStyle().removeProperty('color-scheme')
     localStorage.clear()
+  })
+
+  it('uses the native-provided theme when WebView storage is empty', () => {
+    const entry = splashThemes()['claude-style']
+    ;(window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__ = 'claude-style'
+    runInThisContext(script)
+
+    expect(rootStyle().getPropertyValue('--splash-bg')).toBe(entry.background)
+    expect(rootStyle().getPropertyValue('color-scheme')).toBe(entry.appearance)
+
+    delete (window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__
   })
 
   it('paints the cached theme onto the document', () => {
