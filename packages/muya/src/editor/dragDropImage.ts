@@ -4,7 +4,7 @@ import type { Muya } from '../muya';
 import { ScrollPage } from '../block/scrollPage';
 import { IMAGE_EXT_REG, URL_REG } from '../config';
 import { findContentDOM } from '../selection/dom';
-import { getUniqueId } from '../utils';
+import { getUploadTargetId } from '../utils';
 import { getBlock, query } from '../utils/dom';
 import { checkImageContentType, getImageInfo, getImageSrc, imageToMarkdown } from '../utils/image';
 import logger from '../utils/logger';
@@ -302,7 +302,7 @@ function handleFileImage(
         return true;
     }
 
-    const loadingId = `loading-${getUniqueId()}`;
+    const loadingId = getUploadTargetId();
     const targetBlock = insertImageParagraph(muya, target, imageToMarkdown({ alt: loadingId, src: path }));
 
     void persistDroppedImage(muya, path, name, loadingId, targetBlock);

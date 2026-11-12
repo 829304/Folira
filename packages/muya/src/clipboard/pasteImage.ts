@@ -3,7 +3,7 @@ import type Format from '../block/base/format';
 import type { Nullable } from '../types';
 import type Clipboard from './index';
 import { CLASS_NAMES } from '../config';
-import { getUniqueId } from '../utils';
+import { getUploadTargetId } from '../utils';
 import { getImageInfo, imageToMarkdown } from '../utils/image';
 import { readFileAsDataURL, resolveClipboardImagePath } from '../utils/paste';
 
@@ -67,7 +67,7 @@ export async function insertImageSrc(
         return;
     }
 
-    const id = `loading-${getUniqueId()}`;
+    const id = getUploadTargetId();
     const placeholderText = insertImageText(anchorBlock, src, id);
 
     let finalSrc = src;
@@ -198,7 +198,7 @@ export async function replaceImageAt(
         return;
     }
 
-    const id = `loading-${getUniqueId()}`;
+    const id = getUploadTargetId();
     const placeholderText = spliceImageText(block, range, src, id);
 
     let finalSrc = src;

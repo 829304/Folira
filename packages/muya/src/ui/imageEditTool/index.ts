@@ -7,7 +7,7 @@ import type { TSelectableImageToken } from '../../utils/image';
 import type { IImagePathSuggestion } from '../imagePicker';
 import type { IBaseOptions } from '../types';
 import { EVENT_KEYS, isWin, URL_REG } from '../../config';
-import { getUniqueId, isHTMLInputElement, isKeyboardEvent } from '../../utils';
+import { getUploadTargetId, isHTMLInputElement, isKeyboardEvent } from '../../utils';
 
 import { query } from '../../utils/dom';
 import { getImageInfo, getImageSrc } from '../../utils/image';
@@ -410,7 +410,7 @@ export class ImageEditTool extends BaseFloat {
         if (!targetBlock || this.muya.isReadOnly || !this.muya.isBlockInDocument(targetBlock))
             return;
         // Create unique ID for loading state
-        const loadingId = `loading-${getUniqueId()}`;
+        const loadingId = getUploadTargetId();
 
         // Show loading state
         this._block!.replaceImage(this._imageInfo!, {

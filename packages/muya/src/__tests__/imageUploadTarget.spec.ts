@@ -4,6 +4,7 @@ import type Content from '../block/base/content';
 import type { IImageActionState, IMuyaOptions } from '../types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Muya } from '../muya';
+import { getUploadTargetId } from '../utils';
 
 // An asynchronous image upload only knows the `loading-*` alt marker it started
 // from. These tests pin the contract the host relies on: the marker reaches
@@ -69,6 +70,13 @@ function placeCaretAtEnd(muya: Muya): Content {
 }
 
 describe('image upload target', () => {
+    it('keeps target ids unique even when the in-process counter restarts', () => {
+        const ids = new Set(Array.from({ length: 500 }, () => getUploadTargetId()));
+        expect(ids.size).toBe(500);
+        for (const id of ids)
+            expect(id).toMatch(/^loading-/);
+    });
+
     it('resolves two same-src uploads out of order onto their own image', async () => {
         const pending: Array<{ state: IImageActionState; resolve: (src: string) => void }> = [];
         const imageAction = vi.fn((state: IImageActionState) => new Promise<string>((resolve) => {

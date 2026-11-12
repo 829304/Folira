@@ -32,6 +32,20 @@ const uniqueIdIterator = uniqueIdGenerator();
 
 export const getUniqueId = () => `${ID_PREFIX}${uniqueIdIterator.next().value}`;
 
+/**
+ * Stable upload placeholder id.
+ *
+ * `getUniqueId` restarts at one after an app restart. Documents can contain
+ * pending `loading-*` images saved by an earlier session, so a bare counter id
+ * can collide with one of those and make a late result replace the first old
+ * image. Mix in wall-clock time and a random suffix to keep ids unique across
+ * sessions as well as within one.
+ */
+export function getUploadTargetId() {
+    const random = Math.random().toString(36).slice(2, 10);
+    return `loading-${Date.now().toString(36)}-${getUniqueId()}-${random}`;
+}
+
 export function getLongUniqueId() {
     return `${getUniqueId()}-${(Date.now()).toString(32)}`;
 }
