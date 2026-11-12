@@ -1297,6 +1297,16 @@ const imagePathPicker = () => {
   return editorStore.ASK_FOR_IMAGE_PATH()
 }
 
+// Tauri reports OS drop paths on the window, not the DOM drop event. The
+// bridge forwards image paths here; insert them through the same imageAction
+// as a pasted image so upload/folder/path preferences all apply.
+const handleDroppedImage = (event: Event): void => {
+  const path = (event as CustomEvent<unknown>).detail
+  if (typeof path !== 'string' || !path || sourceCode.value || !editor.value) return
+  editor.value.focus()
+  editor.value.pasteImage(path)
+}
+
 const keyup = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     setImageViewerVisible(false)
@@ -2009,6 +2019,8 @@ const handleLanguageChanged = (newLocale?: unknown) => {
 }
 const resizeObserverForEditor = new ResizeObserver(handleResetPaddingBottom)
 
+window.addEventListener('folira:image-drop', handleDroppedImage)
+
 onMounted(() => {
   // This lands after the app's own `mounted` mark rather than inside it: the
   // editor is not part of the first render, so it waits for whatever gates it.
@@ -2328,6 +2340,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  window.removeEventListener('folira:image-drop', handleDroppedImage)
   if (registerCommandTimer) {
     clearTimeout(registerCommandTimer)
     registerCommandTimer = null

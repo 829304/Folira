@@ -949,6 +949,14 @@ export async function installTauriBridge(): Promise<void> {
     false
   )
   installFileDrop(async(path) => {
+    // Tauri reports the dropped path here, not on the DOM drop event, so this
+    // is the only place an image dropped from Explorer can reach the editor.
+    // The editor owns the insertion target; forward the path and let it route
+    // through imageAction like a pasted image.
+    if (await window.fileUtils.isImageFile(path)) {
+      window.dispatchEvent(new CustomEvent('folira:image-drop', { detail: path }))
+      return
+    }
     // Dropping a .docx is an import, not an open; anything else is neither.
     if (hasMarkdownExtension(path)) {
       await openFileAsTab(path, {})

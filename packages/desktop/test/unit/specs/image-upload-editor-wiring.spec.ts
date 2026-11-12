@@ -17,6 +17,16 @@ describe('image upload editor wiring', () => {
     expect(editor).not.toContain('tab.markdown=')
   })
 
+  it('routes Tauri OS image drops through the same imageAction', () => {
+    const editor = read('components/editorWithTabs/editor.vue')
+    const bridge = read('tauri-bridge/index.ts')
+
+    expect(bridge).toContain('folira:image-drop')
+    expect(bridge).toContain('isImageFile(path)')
+    expect(editor).toContain("window.addEventListener('folira:image-drop'")
+    expect(editor).toContain('editor.value.pasteImage(path)')
+  })
+
   it('keeps retry notifications per image target and labels the action', () => {
     const editor = read('components/editorWithTabs/editor.vue')
     const notifications = read('components/editorWithTabs/notifications.vue')
