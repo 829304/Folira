@@ -125,6 +125,32 @@ describe('paste — replace a selected inline image (muyajs parity)', () => {
         expect(muya.getMarkdown()).toBe('![](/tmp/new.png)\n');
     });
 
+    it('keeps the upload target when the document is rebuilt before the action resolves', async () => {
+        let resolveAction!: (src: string) => void;
+        const action = vi.fn((_state: { targetId?: string }) => new Promise<string>((resolve) => {
+            resolveAction = resolve;
+        }));
+        const muya = bootMuya('![old](https://example.com/old.png)\n', {
+            clipboardFilePath: () => Promise.resolve('/tmp/new.png'),
+            imageAction: action,
+        });
+        selectWholeImage(muya);
+
+        const pending = muya.editor.clipboard.pasteHandler(pasteEvent(), '', '');
+        await vi.waitFor(() => expect(action).toHaveBeenCalledOnce());
+        const targetId = action.mock.calls[0]![0].targetId;
+        expect(targetId).toMatch(/^loading-/);
+
+        // The host may switch tabs and rebuild the document while the upload is
+        // pending; the target id must still resolve the replacement.
+        muya.setContent(muya.getMarkdown());
+        resolveAction('/tmp/remote.png');
+        await pending;
+        await new Promise(r => setTimeout(r, 40));
+
+        expect(muya.getMarkdown()).toBe('![](/tmp/remote.png)\n');
+    });
+
     it('leaves the replaced image selected so the toolbar / resize bar follow it', async () => {
         const muya = bootMuya('![old](https://example.com/old.png)\n', {
             clipboardFilePath: () => Promise.resolve('/tmp/new.png'),

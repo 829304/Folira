@@ -202,12 +202,22 @@ export async function replaceImageAt(
     const placeholderText = spliceImageText(block, range, src, id);
 
     let finalSrc = src;
-    const resolved = await imageAction({ src, alt: '', title: '' });
-    if (clipboard.muya.isReadOnly || !clipboard.muya.isBlockInDocument(block))
+    const resolved = await imageAction({ src, alt: '', title: '', targetId: id });
+    if (clipboard.muya.isReadOnly)
         return;
     if (resolved)
         finalSrc = resolved;
 
+    // The target survives a document rebuild and is the same id the desktop
+    // host used for its upload task. Try it before the captured block: after a
+    // tab switch that block is detached, while the target is in the new DOM.
+    if (clipboard.muya.replaceImageByTarget(id, { src: finalSrc })) {
+        if (clipboard.muya.isBlockInDocument(block))
+            reselectImageAt(clipboard, block, range.start);
+        return;
+    }
+    if (!clipboard.muya.isBlockInDocument(block))
+        return;
     replacePlaceholderImage(block, placeholderText, finalSrc);
     reselectImageAt(clipboard, block, range.start);
 }

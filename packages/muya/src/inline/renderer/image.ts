@@ -142,7 +142,10 @@ export default function image(
     }
 
     if (alt.startsWith('loading-')) {
-        wrapperSelector += `.${CLASS_NAMES.MU_IMAGE_UPLOADING}`;
+        // Keep the target id for late upload results, but do not present the
+        // internal marker as a permanent "uploading" state. A document saved or
+        // reopened while an upload was pending has no task to finish it; the
+        // local image must render normally instead of staying dimmed/spinning.
         Object.assign(data.dataset, {
             id: alt,
         });
