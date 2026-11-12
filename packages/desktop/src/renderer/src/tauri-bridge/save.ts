@@ -14,6 +14,7 @@ import pathe from 'pathe'
 import bus from '@/bus'
 import { getEncodingName } from 'common/encoding'
 import { t } from '@/i18n'
+import { materializePendingImageLocals } from '@/services/imageUploadTasks'
 import { trackOpenFile, untrackOpenFile } from './open-files'
 
 export interface SaveEncoding {
@@ -256,7 +257,12 @@ const saveDocumentNow = async(
   dispatchLocal: DispatchLocal,
   forceDialog = false
 ): Promise<string | null> => {
-  const { id, pathname, markdown, options } = file
+  const { id, pathname, markdown: rawMarkdown, options } = file
+  // A background tab with an upload still waiting has no mounted Muya target
+  // to receive the finished local copy. Serialize the attachment path instead
+  // of a multi-megabyte base64 placeholder; the live tab is normalized when it
+  // is next activated.
+  const markdown = materializePendingImageLocals(id, rawMarkdown)
   const needsConversion = !isUtf8Encoding(options?.encoding)
   const startRevision = options?.revision ?? currentDocumentRevision(id)
   const startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)

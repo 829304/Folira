@@ -100,6 +100,32 @@ export const cancelImageUploadTasksForTab = (tabId: string): void => {
   for (const task of imageUploadTasksForTab(tabId)) cancelImageUploadTask(task)
 }
 
+/**
+ * Replace a pending target's current src with its finished local copy for a
+ * save serialization. This is deliberately a serialization transform, not a
+ * live-document edit: a background tab with no mounted engine cannot apply a
+ * block edit, but its saved Markdown must not contain a multi-megabyte data URL
+ * when the attachment already exists.
+ */
+export const materializePendingImageLocals = (tabId: string, markdown: string): string => {
+  let result = markdown
+  for (const task of imageUploadTasksForTab(tabId)) {
+    if (!task.localSrc) continue
+    if (task.status !== 'uploading' && task.status !== 'retryable') continue
+    const start = result.indexOf(`![${task.targetId}](`)
+    if (start < 0) continue
+    const end = result.indexOf(')', start)
+    if (end < 0) continue
+    const encoded = task.localSrc
+      .replace(/#/g, '%23')
+      .replace(/ /g, '%20')
+      .replace(/\(/g, '%28')
+      .replace(/\)/g, '%29')
+    result = `${result.slice(0, start)}![${task.targetId}](${encoded})${result.slice(end + 1)}`
+  }
+  return result
+}
+
 export const clearImageUploadTasks = (): void => {
   tasks.clear()
 }

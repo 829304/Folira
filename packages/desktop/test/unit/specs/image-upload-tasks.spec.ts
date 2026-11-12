@@ -8,6 +8,7 @@ import {
   createImageUploadTask,
   endImageUploadRetry,
   imageUploadTasksForTab,
+  materializePendingImageLocals,
   releaseDetachedImageUploadTasks,
   settleImageUploadTask
 } from '@/services/imageUploadTasks'
@@ -111,6 +112,21 @@ describe('image upload task state', () => {
     expect(beginImageUploadRetry(task)).toBe(false)
     endImageUploadRetry(task)
     expect(beginImageUploadRetry(task)).toBe(true)
+  })
+
+  it('writes the local attachment path when saving a background pending upload', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-bg'),
+      localSrc: '/docs/assets/hash-image name.png'
+    })
+    task.status = 'uploading'
+
+    const serialized = materializePendingImageLocals(
+      'tab-a',
+      '![loading-bg](data:image/png;base64,AAAA)\n'
+    )
+
+    expect(serialized).toBe('![loading-bg](/docs/assets/hash-image%20name.png)\n')
   })
 
   it('cancels every task for a closed tab', async() => {
