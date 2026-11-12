@@ -2,6 +2,7 @@ import type { VNode } from 'snabbdom';
 import type Format from '../../block/base/format';
 import type { Muya } from '../../index';
 import type { ImageToken } from '../../inline/model/types';
+import type { IImageActionState } from '../../types';
 import type { TSelectableImageToken } from '../../utils/image';
 import type { IImagePathSuggestion } from '../imagePicker';
 import type { IBaseOptions } from '../types';
@@ -47,8 +48,12 @@ type Options = {
      * listing.
      */
     imagePathAutoComplete?: (src: string) => Promise<IImagePathSuggestion[]>;
-    /** Image upload action handler */
-    imageAction?: (state: IState) => Promise<string>;
+    /**
+     * Image upload action handler. Receives `targetId` when the tool inserted a
+     * loading placeholder, so the host can apply a late result through
+     * {@link Muya.replaceImageByTarget}.
+     */
+    imageAction?: (state: IImageActionState) => Promise<string>;
 } & IBaseOptions;
 
 /** Default float options for image edit tool */
@@ -416,8 +421,13 @@ export class ImageEditTool extends BaseFloat {
         this.hide();
 
         // Upload image and get new URL
-        const uploadedSrc = await this.options.imageAction!({ src, title, alt });
-        if (this.muya.isReadOnly || !this.muya.isBlockInDocument(targetBlock))
+        const uploadedSrc = await this.options.imageAction!({
+            src,
+            title,
+            alt,
+            targetId: loadingId,
+        });
+        if (this.muya.isReadOnly)
             return;
 
         // Store local path mapping if available
@@ -426,7 +436,14 @@ export class ImageEditTool extends BaseFloat {
             this.muya.editor.inlineEngine.setImagePreview(uploadedSrc, localPath);
         }
 
-        // Find and update the image element
+        // A rebuild during the upload swaps the block instance but keeps the
+        // target in the document, so resolve the image by its target first.
+        if (this.muya.replaceImageByTarget(loadingId, { alt, src: uploadedSrc, title }))
+            return;
+        if (!this.muya.isBlockInDocument(targetBlock))
+            return;
+
+        // Find and update the image element for targets that never rendered.
         const imageWrapper = query<HTMLElement>(
             `span[data-id=${loadingId}]`,
             targetBlock.domNode!,

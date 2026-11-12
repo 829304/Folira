@@ -42,7 +42,14 @@ function makeAnchorBlock(initialText = '', cursor = 0) {
 }
 
 function makeClipboard(options: Record<string, unknown>, anchorBlock: Content) {
-    const clipboard = new Clipboard({ canMutate: true, isBlockInDocument: () => true, options } as unknown as Muya);
+    // The fake Muya has no editor DOM: the target lookup always misses and the
+    // insertion falls back to the text-level placeholder splice under test.
+    const clipboard = new Clipboard({
+        canMutate: true,
+        isBlockInDocument: () => true,
+        options,
+        replaceImageByTarget: () => false,
+    } as unknown as Muya);
     Object.defineProperty(clipboard, 'selection', {
         get: () => ({
             getTextSelection: () => ({

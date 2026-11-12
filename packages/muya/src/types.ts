@@ -105,6 +105,10 @@ export interface IMuyaOptions {
      * an absolute local path (or a `data:` URL for a freshly pasted bitmap).
      * Returning the original `src` keeps the path as-is; omitting the hook uses
      * the raw `src` verbatim.
+     *
+     * When the insertion has a loading placeholder, `targetId` identifies that
+     * exact image: `replaceImageByTarget` can resolve the target later — even
+     * after the document was rebuilt.
      */
     imageAction?: (state: IImageActionState) => Promise<string>;
     /**
@@ -135,6 +139,12 @@ export interface IImageActionState {
     alt: string;
     /** Image title. */
     title: string;
+    /**
+     * Stable upload target for this image, when the insertion rendered a
+     * `loading-*` placeholder. Pass it to {@link Muya.replaceImageByTarget} to
+     * apply a result that arrives after the original block instance is gone.
+     */
+    targetId?: string;
 }
 
 export type Nullable<T> = T | null | undefined | void;

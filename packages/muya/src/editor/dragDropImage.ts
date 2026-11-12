@@ -203,12 +203,25 @@ async function persistDroppedImage(
         return;
 
     try {
-        const newSrc = await imageAction({ src: path, alt: name, title: '' });
-        if (muya.isReadOnly || !muya.isBlockInDocument(targetBlock))
+        const newSrc = await imageAction({
+            src: path,
+            alt: name,
+            title: '',
+            targetId: loadingId,
+        });
+        if (muya.isReadOnly)
             return;
         const { src } = getImageSrc(path);
         if (src)
             muya.editor.inlineEngine.setImagePreview(newSrc, src);
+
+        // A rebuild during the upload swaps the block instance but keeps the
+        // target in the document, so resolve the image by its target first and
+        // only fall back to the captured block for targets that never rendered.
+        if (muya.replaceImageByTarget(loadingId, { alt: name, src: newSrc }))
+            return;
+        if (!muya.isBlockInDocument(targetBlock))
+            return;
 
         const imageWrapper = query<HTMLElement>(
             `span[data-id=${loadingId}]`,

@@ -24,6 +24,7 @@ import { attachReadingEvents, prepareReadingLinks } from './editor/readOnly';
 import EventCenter from './event/index';
 import I18n from './i18n/index';
 
+import { findContentDOM } from './selection/dom';
 import {
     injectSentinels,
     injectStateSentinels,
@@ -38,7 +39,7 @@ import { Ui } from './ui/ui';
 import { deepClone } from './utils';
 import { getBlock } from './utils/dom';
 import { GITHUB_ALERT_TYPES, githubAlertBlockType, githubAlertMarker } from './utils/githubAlerts';
-import { imageToMarkdown } from './utils/image';
+import { getImageInfo, imageToMarkdown } from './utils/image';
 import { toListDelimiter } from './utils/listMarker';
 import './assets/styles/blockSyntax.css';
 import './assets/styles/index.css';
@@ -723,6 +724,42 @@ export class Muya {
         if (!this.canMutate)
             return Promise.resolve();
         return this.editor.clipboard.pasteImage(src);
+    }
+
+    /**
+     * Replace the rendered image carrying the upload target `targetId`.
+     *
+     * Upload flows tag their in-flight `loading-*` placeholder with
+     * `data-id="<targetId>"`; resolving it in the live DOM (instead of a block
+     * reference or the Markdown source) keeps a late result on its own image —
+     * even when the document was rebuilt while the upload was pending. The edit
+     * goes through the block's normal `replaceImage` path, so it records
+     * history and undo restores the previous image.
+     *
+     * @returns false when no live image carries the target (deleted, already
+     * replaced, or detached) or when the document cannot be mutated.
+     */
+    replaceImageByTarget(
+        targetId: string,
+        { src, alt = '', title = '' }: { src: string; alt?: string; title?: string },
+    ): boolean {
+        if (!targetId || !this.canMutate || !this.domNode.isConnected)
+            return false;
+
+        const imageWrapper = Array.from(
+            this.domNode.querySelectorAll<HTMLElement>(`.${CLASS_NAMES.MU_INLINE_IMAGE}`),
+        ).find(wrapper => wrapper.getAttribute('data-id') === targetId);
+        if (!imageWrapper)
+            return false;
+
+        const contentDOM = findContentDOM(imageWrapper);
+        const block = contentDOM ? getBlock(contentDOM) : undefined;
+        if (!(block instanceof Format))
+            return false;
+
+        block.replaceImage(getImageInfo(imageWrapper), { alt, src, title });
+
+        return true;
     }
 
     private _outmostBlockAtCursor(): Parent | null {

@@ -36,7 +36,15 @@ function makeAnchorBlock(initialText = '', cursor = 0) {
 }
 
 function makeClipboard(options: Record<string, unknown>, anchorBlock: Content) {
-    const clipboard = new Clipboard({ canMutate: true, isBlockInDocument: () => true, options, editor: { activeContentBlock: anchorBlock } } as unknown as Muya);
+    // The fake Muya has no editor DOM: the target lookup always misses and the
+    // insertion falls back to the text-level placeholder splice under test.
+    const clipboard = new Clipboard({
+        canMutate: true,
+        isBlockInDocument: () => true,
+        options,
+        replaceImageByTarget: () => false,
+        editor: { activeContentBlock: anchorBlock },
+    } as unknown as Muya);
     Object.defineProperty(clipboard, 'selection', {
         get: () => ({
             getTextSelection: () => ({
@@ -60,6 +68,8 @@ describe('clipboard.pasteImage — programmatic image insert (screenshot)', () =
             src: '/abs/2026-screenshot.png',
             alt: '',
             title: '',
+            // The loading placeholder's alt doubles as the stable upload target.
+            targetId: expect.stringMatching(/^loading-/),
         });
         expect(anchorBlock.text).toBe('![](assets/shot.png)');
     });

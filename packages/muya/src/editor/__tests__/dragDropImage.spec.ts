@@ -2,6 +2,7 @@
 
 import type Parent from '../../block/base/parent';
 import type { Muya } from '../../muya';
+import type { IImageActionState } from '../../types';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BLOCK_DOM_PROPERTY } from '../../config';
 import EventCenter from '../../event';
@@ -50,8 +51,9 @@ interface IMockMuya {
     isBlockInDocument: () => boolean;
     eventCenter: EventCenter;
     domNode: HTMLElement;
+    replaceImageByTarget: (targetId: string, attrs: { src: string; alt?: string; title?: string }) => boolean;
     options: {
-        imageAction?: (state: { src: string; alt: string; title: string }) => Promise<string>;
+        imageAction?: (state: IImageActionState) => Promise<string>;
         beforeImageDrop?: () => Promise<boolean> | undefined;
         getPathForFile?: (file: File) => string;
     };
@@ -104,9 +106,20 @@ function makeMuya(options: IMockMuya['options'] = {}): IMockMuya {
         isBlockInDocument: () => true,
         eventCenter: new EventCenter(),
         domNode,
+        // The mocked paragraph blocks never render, so the DOM target lookup
+        // misses and the legacy block-level replacement path is exercised.
+        replaceImageByTarget: () => false,
         options,
         editor: { inlineEngine: { setImagePreview: vi.fn() } },
     };
+}
+
+// The loading placeholder's alt is the image's upload target.
+function loadingTargetId(text: string): string {
+    const match = /^!\[([^\]]+)\]/.exec(text);
+    if (!match)
+        throw new Error(`not a loading image: ${text}`);
+    return match[1];
 }
 
 function dropEvent(target: HTMLElement, dataTransfer: DataTransfer): DragEvent {
@@ -139,6 +152,12 @@ describe('attachDragDropImageHandlers — local image FILE', () => {
         expect(createdBlocks).toHaveLength(1);
         expect(createdBlocks[0].text).toMatch(/^!\[loading-/);
         expect(imageAction).toHaveBeenCalledOnce();
+        expect(imageAction).toHaveBeenCalledWith(expect.objectContaining({
+            src: '/abs/shot.png',
+            alt: 'shot.png',
+            title: '',
+            targetId: loadingTargetId(createdBlocks[0].text),
+        }));
     });
 
     it('uses imageAction after preflight and inserts only its final result', async () => {
@@ -234,11 +253,13 @@ describe('attachDragDropImageHandlers — local image FILE', () => {
         expect(createdBlocks[0].text).toMatch(/^!\[loading-[^\]]+\]\(\/abs\/shot\.png\)$/);
         // clientY in the top half → inserted above the anchor.
         expect(createdBlocks[0].insertedBefore).toBe(true);
-        // imageAction persisted the file per the embedder preference.
+        // imageAction persisted the file per the embedder preference, and the
+        // loading placeholder's alt identifies the image it belongs to.
         expect(imageAction).toHaveBeenCalledWith({
             src: '/abs/shot.png',
             alt: 'shot.png',
             title: '',
+            targetId: loadingTargetId(createdBlocks[0].text),
         });
     });
 
@@ -286,6 +307,7 @@ describe('attachDragDropImageHandlers — local image FILE', () => {
             src: '/abs/My Photos (2024)/shot.png',
             alt: 'shot.png',
             title: '',
+            targetId: loadingTargetId(createdBlocks[0].text),
         });
     });
 

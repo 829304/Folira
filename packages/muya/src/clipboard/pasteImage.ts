@@ -71,11 +71,27 @@ export async function insertImageSrc(
     const placeholderText = insertImageText(anchorBlock, src, id);
 
     let finalSrc = src;
-    const resolved = await imageAction({ src, alt: '', title: '' });
-    if (clipboard.muya.isReadOnly || !clipboard.muya.isBlockInDocument(anchorBlock))
-        return;
+    const resolved = await imageAction({ src, alt: '', title: '', targetId: id });
     if (resolved)
         finalSrc = resolved;
+
+    // The target, unlike the captured block, survives a document rebuild; try
+    // it first so a late result still reaches its own image. Fall back to the
+    // placeholder text when the DOM has not rendered the target yet (e.g. a
+    // fast hook resolving in the same frame as the insertion).
+    const placeholderIndex = anchorBlock.text.indexOf(placeholderText);
+    const caretOffset = placeholderIndex === -1
+        ? -1
+        : placeholderIndex + imageToMarkdown({ src: finalSrc }).length;
+    if (clipboard.muya.replaceImageByTarget(id, { src: finalSrc })) {
+        if (caretOffset !== -1 && clipboard.muya.isBlockInDocument(anchorBlock))
+            anchorBlock.setCursor(caretOffset, caretOffset, true);
+
+        return;
+    }
+
+    if (clipboard.muya.isReadOnly || !clipboard.muya.isBlockInDocument(anchorBlock))
+        return;
 
     replacePlaceholderImage(anchorBlock, placeholderText, finalSrc);
 }
