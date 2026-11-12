@@ -177,7 +177,9 @@ describe('splash palette generation', () => {
   })
 
   it('is a classic script that reads the cache and only styles the document', () => {
-    expect(script).toContain("window.__FOLIRA_SPLASH_THEME__ || window.localStorage.getItem('mt-tauri-theme')")
+    expect(script).toContain('window.__FOLIRA_SPLASH_THEME__')
+    expect(script).toContain("window.localStorage.getItem('mt-tauri-theme')")
+    expect(script).toContain('for (const id of candidates)')
     expect(script).toContain("setProperty('--splash-bg'")
     expect(script).toContain("setProperty('--splash-track'")
     expect(script).toContain("setProperty('color-scheme'")
@@ -195,6 +197,7 @@ describe('splash palette runtime', () => {
     }
     rootStyle().removeProperty('color-scheme')
     localStorage.clear()
+    delete (window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__
   })
 
   it('uses the native-provided theme when WebView storage is empty', () => {
@@ -206,6 +209,16 @@ describe('splash palette runtime', () => {
     expect(rootStyle().getPropertyValue('color-scheme')).toBe(entry.appearance)
 
     delete (window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__
+  })
+
+  it('falls through a stale native id to a valid WebView cache', () => {
+    const entry = splashThemes()['one-dark']
+    ;(window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__ = 'removed-theme'
+    localStorage.setItem('mt-tauri-theme', 'one-dark')
+    runInThisContext(script)
+
+    expect(rootStyle().getPropertyValue('--splash-bg')).toBe(entry.background)
+    expect(rootStyle().getPropertyValue('color-scheme')).toBe(entry.appearance)
   })
 
   it('paints the cached theme onto the document', () => {

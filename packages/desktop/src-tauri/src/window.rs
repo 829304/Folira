@@ -180,17 +180,27 @@ fn constrain_saved_geometry(
 /// it is a better native pre-paint hint than a hovered preview. The generated
 /// map keeps the colour list in lockstep with the renderer manifest.
 fn stored_theme_id(data: &DataRoot) -> Option<String> {
+    let backgrounds: HashMap<String, String> =
+        serde_json::from_str(include_str!("splash-themes.json")).ok()?;
     let cached = std::fs::read_to_string(data.splash_theme()).ok();
     let preference_text = std::fs::read_to_string(data.preferences()).ok();
     let preference: Option<serde_json::Value> = preference_text
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok());
-    cached
-        .as_deref()
+    let preference_theme = preference
+        .as_ref()
+        .and_then(|value| value.get("theme"))
+        .and_then(serde_json::Value::as_str);
+
+    // A removed theme can linger in either cache. Validate each candidate
+    // against the generated map before letting it hide a valid fallback.
+    let theme = [cached.as_deref(), preference_theme]
+        .into_iter()
+        .flatten()
         .map(str::trim)
-        .filter(|theme| !theme.is_empty())
-        .map(str::to_owned)
-        .or_else(|| preference.as_ref()?.get("theme")?.as_str().map(str::to_owned))
+        .find(|theme| !theme.is_empty() && backgrounds.contains_key(*theme))
+        .map(str::to_owned);
+    theme
 }
 
 fn stored_theme_background(data: &DataRoot) -> Option<Color> {
@@ -339,11 +349,11 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
     // Tao can keep the creation monitor's physical size across a mixed-DPI move
     // when Windows does not redraw window contents while dragging. Re-apply the
     // logical size after the move so it is converted with the target monitor's
-    // DPI before the hidden window is shown.
-    if !state.fullscreen && !state.maximized {
-        if let (Some(width), Some(height)) = (state.width, state.height) {
-            let _ = window.set_size(LogicalSize::new(width, height));
-        }
+    // DPI before the hidden window is shown. Do this even when the window starts
+    // maximized or fullscreen: both enter from this normal rectangle, and Tao
+    // restores that rectangle when the user leaves the state.
+    if let (Some(width), Some(height)) = (state.width, state.height) {
+        let _ = window.set_size(LogicalSize::new(width, height));
     }
 
     if state.fullscreen {
@@ -1088,6 +1098,12 @@ mod geometry_tests {
         // over the older preference until that preference is updated.
         std::fs::write(data.splash_theme(), "dark").unwrap();
         assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x28, 0x28, 255)));
+
+        // A cache entry for a theme that no longer ships falls through to the
+        // still-valid preference instead of masking it.
+        std::fs::write(data.splash_theme(), "removed-theme").unwrap();
+        assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x2c, 0x34, 255)));
+        assert!(splash_init_script(&data).unwrap().contains("one-dark"));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

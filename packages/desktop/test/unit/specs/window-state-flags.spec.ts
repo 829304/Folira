@@ -102,6 +102,9 @@ describe('window state', () => {
     const position = create.indexOf('set_position(')
     const size = create.indexOf('set_size(LogicalSize::new(')
     expect(size).toBeGreaterThan(position)
+    // Maximized/fullscreen start from this normal rectangle too; skipping the
+    // reset would let Tao restore the old mixed-DPI size on exit.
+    expect(create).not.toContain('if !state.fullscreen && !state.maximized')
   })
 
   it('saves while the renderer can still measure the window', () => {

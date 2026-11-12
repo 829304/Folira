@@ -180,6 +180,49 @@ describe('sidebar drag events', () => {
     handle.remove()
   })
 
+  it('restores the preview and keeps the preference when the drag returns to its origin', () => {
+    layoutStore.LISTEN_FOR_VIEWPORT()
+    setViewportWidth(550)
+    window.dispatchEvent(new Event('resize'))
+    layoutStore.SET_SIDE_BAR_WIDTH(480)
+    layoutStore.$patch({ showSideBar: true, rightColumn: 'files' })
+
+    const handle = document.createElement('div')
+    document.body.appendChild(handle)
+    const onCommit = vi.fn((width: number) => layoutStore.CHANGE_SIDE_BAR_WIDTH(width))
+    const onCancel = vi.fn()
+    const previews: number[] = []
+    const detach = attachSidebarDrag(handle, {
+      minWidth: 220,
+      getStartWidth: () => layoutStore.effectiveSideBarWidth,
+      onStart: vi.fn(),
+      onPreview: (width) => previews.push(width),
+      onCommit,
+      onCancel,
+      onEnd: vi.fn()
+    })
+
+    handle.dispatchEvent(
+      new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 230, clientY: 100 })
+    )
+    document.dispatchEvent(
+      new MouseEvent('mousemove', { bubbles: true, clientX: 222, clientY: 100 })
+    )
+    document.dispatchEvent(
+      new MouseEvent('mousemove', { bubbles: true, clientX: 230, clientY: 100 })
+    )
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
+
+    expect(previews).toEqual([222, 230])
+    expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(layoutStore.sideBarWidth).toBe(480)
+    expect(localStorage.getItem('side-bar-width')).toBe('480')
+
+    detach()
+    handle.remove()
+  })
+
   it('commits only when the pointer actually moves horizontally', () => {
     layoutStore.LISTEN_FOR_VIEWPORT()
     setViewportWidth(900)
@@ -232,8 +275,8 @@ describe('window measurement wiring', () => {
     expect(sideBar).toMatch(/attachSidebarDrag\(/)
     expect(sideBar).toMatch(/if \(!isDragging\)[\s\S]*sideBarViewWidth\.value = \+width/)
     const drag = readSource('components/sideBar/drag.ts')
-    expect(drag).toMatch(/event\.clientX === startX/)
-    expect(drag).toMatch(/if \(!movedHorizontally\)/)
+    expect(drag).toMatch(/event\.clientX !== startX/)
+    expect(drag).toMatch(/if \(!movedHorizontally \|\| currentWidth === startWidth\)/)
   })
 
   it('keeps the editor and its notifications on effectiveSideBarWidth', () => {

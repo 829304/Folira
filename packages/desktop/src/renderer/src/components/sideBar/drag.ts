@@ -34,8 +34,14 @@ export const attachSidebarDrag = (
     if (!dragging) return
     // A vertical wobble on the handle must not turn into a zero-width drag:
     // that would persist the viewport-capped width over the user's preference.
-    if (event.clientX === startX) return
-    movedHorizontally = true
+    // Once a horizontal drag has started, coming back to the origin must still
+    // move the preview back; it is only a no-op before the first horizontal
+    // movement.
+    if (event.clientX !== startX) {
+      movedHorizontally = true
+    } else if (!movedHorizontally) {
+      return
+    }
     currentWidth = startWidth + event.clientX - startX
     options.onPreview(currentWidth)
   }
@@ -45,7 +51,9 @@ export const attachSidebarDrag = (
     dragging = false
     removeDocumentListeners()
     options.onEnd()
-    if (!movedHorizontally) {
+    // Returning to the origin is not a new preference. Persisting the capped
+    // start width there would erase the user's wider saved choice.
+    if (!movedHorizontally || currentWidth === startWidth) {
       options.onCancel()
       return
     }
