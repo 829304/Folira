@@ -223,6 +223,171 @@ function luminance (value) {
   return null
 }
 
+/* ------------------------------------------------------------ splash palette */
+
+/**
+ * The splash is painted before any stylesheet exists, so its palette ships as a
+ * generated classic script plus a JSON mirror for the native window. Both are
+ * derived from the manifest's UI swatches — the values a theme card draws — so
+ * they cannot drift while `themes:check` runs.
+ */
+const RENDERER_ROOT = path.join(ROOT, 'packages/desktop/src/renderer')
+const SPLASH_SCRIPT_FILE = path.join(RENDERER_ROOT, 'public/splash-theme.js')
+const SPLASH_NATIVE_FILE = path.join(ROOT, 'packages/desktop/src-tauri/src/splash-themes.json')
+
+/** Accepts the hex/rgb/rgba spellings the theme files resolve their swatches to. */
+function parseColorValue (value) {
+  const text = String(value).trim()
+  const hex = /^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.exec(text)
+  if (hex) {
+    let digits = hex[1]
+    if (digits.length === 3 || digits.length === 4) {
+      digits = digits
+        .split('')
+        .map(digit => digit + digit)
+        .join('')
+    }
+    const [r, g, b] = [0, 2, 4].map(index => parseInt(digits.slice(index, index + 2), 16))
+    const alpha = digits.length === 8 ? parseInt(digits.slice(6, 8), 16) / 255 : 1
+    return { r, g, b, a: alpha }
+  }
+  const fn = /^rgba?\(([^)]+)\)$/i.exec(text)
+  if (!fn) return null
+  const parts = fn[1].split(/[,\s/]+/).filter(Boolean)
+  if (parts.length < 3) return null
+  const channel = part => {
+    const number = Number(part.endsWith('%') ? (parseFloat(part) * 255) / 100 : part)
+    return Number.isFinite(number) ? Math.min(255, Math.max(0, number)) : null
+  }
+  const [r, g, b] = parts.slice(0, 3).map(channel)
+  if ([r, g, b].some(value => value === null)) return null
+  const alpha = parts[3] === undefined ? 1 : Number(parts[3])
+  if (!Number.isFinite(alpha)) return null
+  return { r, g, b, a: Math.min(1, Math.max(0, alpha)) }
+}
+
+function colorToHex ({ r, g, b }) {
+  return '#' + [r, g, b].map(channel => Math.round(channel).toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Flatten a palette colour to the opaque hex the splash paints. A translucent
+ * swatch is composited over the surface behind it — the page background, or the
+ * window fallback for the background itself — so the first frame is a colour,
+ * not an alpha value WebView2 would mix with something unknown.
+ */
+function normalizeColor (value, backdrop) {
+  const color = parseColorValue(value)
+  if (!color) throw new Error(`splash: cannot read the colour ${value}`)
+  if (color.a >= 1) return colorToHex(color)
+  const back = parseColorValue(backdrop)
+  if (!back) throw new Error(`splash: cannot read the backdrop ${backdrop}`)
+  const mix = (front, rear) => Math.round(front * color.a + rear * (1 - color.a))
+  return colorToHex({ r: mix(color.r, back.r), g: mix(color.g, back.g), b: mix(color.b, back.b) })
+}
+
+/** WCAG contrast ratio; the splash controls need a real 3:1, not a threshold hue. */
+function contrastRatio (foreground, background) {
+  const linear = channel => {
+    const value = channel / 255
+    return value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  }
+  const luminanceOf = value => {
+    const color = parseColorValue(value)
+    if (!color) return null
+    return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+  }
+  const [first, second] = [luminanceOf(foreground), luminanceOf(background)]
+  const [lighter, darker] = [first, second].sort((a, b) => b - a)
+  return (lighter + 0.05) / (darker + 0.05)
+}
+
+function splashEntries (manifest) {
+  return manifest.map(theme => {
+    // The window fallback the CSS uses when no cached theme is available; a
+    // translucent page colour has to mix with it rather than with nothing.
+    const windowFallback = theme.appearance === 'dark' ? '#282828' : '#fafafa'
+    const background = normalizeColor(theme.swatches.ui.editorBgColor, windowFallback)
+    let logo = normalizeColor(theme.swatches.ui.editorColor, background)
+    // A theme may spell its ink with alpha (ulysses' 70% grey). Flattened over
+    // the page that can fall under the 3:1 a graphical mark needs; the opaque
+    // spelling of the same colour keeps the hue and restores the contrast.
+    if (contrastRatio(logo, background) < 3) {
+      const opaque = colorToHex(parseColorValue(theme.swatches.ui.editorColor))
+      if (contrastRatio(opaque, background) >= contrastRatio(logo, background)) logo = opaque
+    }
+    if (contrastRatio(logo, background) < 3) {
+      throw new Error(`splash: ${theme.id} logo cannot reach 3:1 on ${background}`)
+    }
+    const accent = normalizeColor(theme.swatches.ui.themeColor, background)
+    // An accent that cannot carry the sweep on its own page is decoration on a
+    // card but unreadable as a progress bar; the ink step is always legible.
+    const progress = contrastRatio(accent, background) >= 3 ? accent : logo
+    const logoColor = parseColorValue(logo)
+    const track = `rgba(${logoColor.r}, ${logoColor.g}, ${logoColor.b}, 0.12)`
+    return { id: theme.id, background, logo, progress, track, appearance: theme.appearance }
+  })
+}
+
+const jsString = value => `'${String(value).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
+
+/** Identifier keys stay unquoted so the generated script passes the repo lint. */
+const themeKey = id => (/^[A-Za-z_$][\w$]*$/.test(id) ? id : jsString(id))
+
+function renderSplashScript (entries) {
+  const mapLines = entries.map((entry, index) => {
+    const comma = index === entries.length - 1 ? '' : ','
+    return `    ${themeKey(entry.id)}: { background: ${jsString(entry.background)}, logo: ${jsString(
+      entry.logo
+    )}, progress: ${jsString(entry.progress)}, track: ${jsString(entry.track)}, appearance: ${jsString(
+      entry.appearance
+    )} }${comma}`
+  })
+  return [
+    '/*',
+    ' * Generated by scripts/themes/build.mjs — do not edit.',
+    ' *',
+    ' * The splash in the cached theme, read synchronously from the id',
+    ' * `tauri-bridge/theme.ts` writes after a successful commit. The markup and',
+    ' * styles in index.html are static; this only re-points their custom',
+    ' * properties, so a missing, stale or unreadable cache leaves the',
+    ' * `prefers-color-scheme` fallbacks in charge. A classic script on purpose:',
+    ' * a module would execute after the body is parsed, which is the frame this',
+    ' * exists to style.',
+    ' */',
+    '(function () {',
+    '  const THEMES = {',
+    ...mapLines,
+    '  }',
+    '',
+    '  try {',
+    "    const id = window.localStorage.getItem('mt-tauri-theme')",
+    '    const theme = id && Object.prototype.hasOwnProperty.call(THEMES, id) ? THEMES[id] : null',
+    '    if (!theme) return',
+    '',
+    '    const root = document.documentElement',
+    "    root.style.setProperty('--splash-bg', theme.background)",
+    "    root.style.setProperty('--splash-logo', theme.logo)",
+    "    root.style.setProperty('--splash-progress', theme.progress)",
+    "    root.style.setProperty('--splash-track', theme.track)",
+    "    root.style.setProperty('color-scheme', theme.appearance)",
+    '  } catch {',
+    '    /* Storage or CSSOM unavailable: the media fallback paints. */',
+    '  }',
+    '})()',
+    ''
+  ].join('\n')
+}
+
+function generateSplashAssets (manifest) {
+  const entries = splashEntries(manifest)
+  writeFile(SPLASH_SCRIPT_FILE, renderSplashScript(entries))
+  writeFile(
+    SPLASH_NATIVE_FILE,
+    JSON.stringify(Object.fromEntries(entries.map(entry => [entry.id, entry.background])), null, 2) + '\n'
+  )
+}
+
 const titleCase = id =>
   id
     .split('-')
@@ -535,6 +700,9 @@ function aggregate () {
 
   writeFile(path.join(THEMES, 'base.css'), renderBaseCss(lightLiterals, lightDefaults))
   writeFile(path.join(THEMES, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  // Fixture mode only redirects THEMES; the splash outputs live in the real
+  // renderer and native trees, so a fixture run must not write or check them.
+  if (!process.env.FOLIRA_THEMES_DIR) generateSplashAssets(manifest)
   console.log(
     `themes: ${manifest.length} (${manifest.filter(t => t.appearance === 'light').length} light / ${
       manifest.filter(t => t.appearance === 'dark').length

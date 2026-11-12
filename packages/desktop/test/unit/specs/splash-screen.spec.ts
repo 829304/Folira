@@ -1,10 +1,11 @@
 // The loading screen has to survive as *markup in the document*.
 //
 // Its whole value is that it needs nothing but the document to paint — no
-// stylesheet, no script, no image. Each of those is a round trip, and a round
-// trip lands it after the app it was meant to cover for, at which point it is
-// pure cost. That property is invisible in review: moving the styles into the
-// app stylesheet or the mark into an <img> looks tidier and breaks it silently.
+// stylesheet, no image, and only one small classic script that recolours it
+// from the cached theme id before the body is parsed. Each extra request lands
+// it after the app it was meant to cover for, at which point it is pure cost.
+// That property is invisible in review: moving the styles into the app
+// stylesheet or the mark into an <img> looks tidier and breaks it silently.
 //
 // See src/renderer/index.html for why it cannot be a component.
 
@@ -32,6 +33,10 @@ const splashMarkup = (): string => {
   return html.slice(start, end)
 }
 
+/** Every `<script>` attribute string in the document, comments excluded. */
+const scriptAttributes = (): string[] =>
+  [...markupOnly.matchAll(/<script\b([^>]*)>/g)].map((match) => match[1] as string)
+
 describe('splash screen', () => {
   it('is in the document, not rendered by the app', () => {
     expect(html).toContain('<div id="splash">')
@@ -42,7 +47,7 @@ describe('splash screen', () => {
     expect(html).toMatch(/<style>[\s\S]*#splash[\s\S]*<\/style>/)
   })
 
-  it('fetches nothing', () => {
+  it('fetches nothing for the splash markup itself', () => {
     const markup = splashMarkup()
 
     // An <img>, a <use xlink:href>, a background-image: url(…) — anything that
@@ -54,15 +59,46 @@ describe('splash screen', () => {
       .not.toContain('url(')
   })
 
-  it('runs no script of its own', () => {
+  it('takes exactly one external classic script, from the head before the body', () => {
+    // Scan the comment-free markup: the prose above quotes `<script>` while
+    // explaining why there is not an inline one.
+    const head = markupOnly.slice(markupOnly.indexOf('<head>'), markupOnly.indexOf('</head>'))
+    const headScripts = [...head.matchAll(/<script\b([^>]*)>/g)].map((match) => match[1] as string)
+
+    expect(headScripts, 'the splash needs one palette script in the head').toHaveLength(1)
+    expect(headScripts[0]).toContain('src="./splash-theme.js"')
+    // A module or deferred script would run after the body parsed, which is the
+    // frame this script exists to colour.
+    expect(headScripts[0]).not.toMatch(/type\s*=\s*["']module["']/)
+    expect(headScripts[0]).not.toMatch(/\b(?:async|defer)\b/)
+
+    const scriptAt = markupOnly.indexOf('<script', markupOnly.indexOf('<style>'))
+    expect(scriptAt, 'the palette script must come after the splash styles').toBeGreaterThan(
+      markupOnly.indexOf('</style>')
+    )
+    expect(scriptAt, 'the palette script must come before the body').toBeLessThan(
+      markupOnly.indexOf('<body>')
+    )
+  })
+
+  it('runs no inline script of its own', () => {
     // The CSP below is `script-src 'self'`, so an inline <script> would not run
     // at all — it would fail silently and leave the screen up forever.
     expect(html).toContain("script-src 'self'")
 
-    const scripts = [...markupOnly.matchAll(/<script\b([^>]*)>/g)].map((m) => m[1] as string)
-    for (const attrs of scripts) {
+    for (const attrs of scriptAttributes()) {
       expect(attrs, 'every <script> in index.html must load from a file').toContain('src=')
     }
+  })
+
+  it('keeps the system media fallbacks under the cached-theme variables', () => {
+    // The generated script only re-points these variables; with no cache (or a
+    // stale id) the `prefers-color-scheme` values are what paints.
+    expect(html).toContain('var(--splash-bg, #fafafa)')
+    expect(html).toContain('var(--splash-bg, #282828)')
+    expect(html).toContain('var(--splash-logo,')
+    expect(html).toContain('var(--splash-track,')
+    expect(html).toContain('var(--splash-progress,')
   })
 
   it('matches the window background the shell paints before it', () => {

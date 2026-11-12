@@ -8,12 +8,12 @@
       arrives — long enough to see. Without this it is painted white, which in
       dark mode is a flash between the window (a dark grey, set in
       tauri.conf.json) and the editor. `color-scheme` makes the browser pick the
-      canvas colour from the OS preference, so the gap matches whichever theme
-      is about to load.
+      canvas colour from the OS preference until `splash-theme.js` below reads
+      the cached theme and narrows it to the palette that is about to load.
 
-      Not the app's own theme colours: those live in a stylesheet that has not
-      loaded yet, and a value hardcoded here would be a third opinion to keep in
-      step with the other two.
+      The static fallback is the OS preference, not a third palette: the themed
+      values come from the generated script, so there is one place to keep in
+      step with the theme files.
     -->
     <meta name="color-scheme" content="light dark" />
     <!-- https://developer.mozilla.org/en-US/docs/Web/HTTP/CSP -->
@@ -33,18 +33,21 @@
       A Tauri window is a WebView and nothing else — there is no native surface
       to draw a loading screen on while the WebView starts, so the earliest
       frame anyone can put on screen is the one the document itself paints. That
-      frame is here: markup and styles inline, no script, no stylesheet, no
-      image, so it needs nothing beyond the document that carries it. Measured
-      against the trace, it lands about a second ahead of Vue's first render,
-      which is the whole window a user currently spends looking at empty grey.
+      frame is here: markup and styles inline, no stylesheet and no image, so it
+      needs nothing beyond the document that carries it. Measured against the
+      trace, it lands about a second ahead of Vue's first render, which is the
+      whole window a user currently spends looking at empty grey.
 
       Inline styles, not a class in the app stylesheet: that stylesheet is part
       of what we are waiting for. And no inline <script> — the CSP above forbids
       it — so `util/splash.ts` takes it down once there is content behind it.
 
-      Colours follow `prefers-color-scheme` rather than the app's saved theme,
-      for the same reason `color-scheme` above does: the saved choice lives in
-      storage only script can read, and script has not run yet.
+      The one addition is `./splash-theme.js`: a tiny blocking classic script
+      that runs after these styles and before the body is parsed, reading the
+      theme id `tauri-bridge/theme.ts` cached after the last successful commit.
+      It only re-points the `--splash-*` custom properties, so a missing, stale
+      or unreadable cache leaves the `prefers-color-scheme` fallbacks below in
+      charge — the static frame still needs nothing but the document.
     -->
     <style>
       #splash {
@@ -56,7 +59,7 @@
         align-items: center;
         justify-content: center;
         gap: 28px;
-        background: #fafafa;
+        background: var(--splash-bg, #fafafa);
         /* Never in the way of the app painting behind it, even mid-fade. */
         pointer-events: none;
         opacity: 1;
@@ -76,7 +79,7 @@
         /* The mark is 484:572, so 84px wide paints about 99px tall. */
         width: 84px;
         height: auto;
-        color: rgba(0, 0, 0, 0.24);
+        color: var(--splash-logo, rgba(0, 0, 0, 0.24));
       }
       #splash .splash-bar {
         position: relative;
@@ -84,7 +87,7 @@
         height: 2px;
         overflow: hidden;
         border-radius: 2px;
-        background: rgba(0, 0, 0, 0.08);
+        background: var(--splash-track, rgba(0, 0, 0, 0.08));
       }
       /*
         Indeterminate on purpose: startup has phases but no progress anyone can
@@ -96,7 +99,7 @@
         bottom: 0;
         width: 40%;
         border-radius: 2px;
-        background: rgba(0, 0, 0, 0.28);
+        background: var(--splash-progress, rgba(0, 0, 0, 0.28));
         animation: splash-sweep 1150ms cubic-bezier(0.65, 0, 0.35, 1) infinite;
       }
       @keyframes splash-sweep {
@@ -111,16 +114,16 @@
         /* Matches `backgroundColor` in tauri.conf.json, so the window does not
            change colour when the document arrives. */
         #splash {
-          background: #282828;
+          background: var(--splash-bg, #282828);
         }
         #splash svg {
-          color: rgba(255, 255, 255, 0.3);
+          color: var(--splash-logo, rgba(255, 255, 255, 0.3));
         }
         #splash .splash-bar {
-          background: rgba(255, 255, 255, 0.1);
+          background: var(--splash-track, rgba(255, 255, 255, 0.1));
         }
         #splash .splash-bar i {
-          background: rgba(255, 255, 255, 0.34);
+          background: var(--splash-progress, rgba(255, 255, 255, 0.34));
         }
       }
       @media (prefers-reduced-motion: reduce) {
@@ -134,6 +137,10 @@
         }
       }
     </style>
+    <!-- Recolour the static frame from the cached theme. Classic and blocking on
+         purpose: a module would run after the body is parsed, which is exactly
+         the frame this has to colour. -->
+    <script src="./splash-theme.js"></script>
   </head>
 
   <body>
