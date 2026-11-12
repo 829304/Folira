@@ -7,7 +7,7 @@
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { runInThisContext } from 'vm'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const repo = resolve(__dirname, '../../../../..')
 const themesDir = resolve(repo, 'packages/desktop/src/renderer/src/assets/themes')
@@ -179,7 +179,8 @@ describe('splash palette generation', () => {
   it('is a classic script that reads the cache and only styles the document', () => {
     expect(script).toContain('window.__FOLIRA_SPLASH_THEME__')
     expect(script).toContain("window.localStorage.getItem('mt-tauri-theme')")
-    expect(script).toContain('for (const id of candidates)')
+    expect(script).toContain('const nativeId')
+    expect(script).toContain('if (!theme)')
     expect(script).toContain("setProperty('--splash-bg'")
     expect(script).toContain("setProperty('--splash-track'")
     expect(script).toContain("setProperty('color-scheme'")
@@ -219,6 +220,22 @@ describe('splash palette runtime', () => {
 
     expect(rootStyle().getPropertyValue('--splash-bg')).toBe(entry.background)
     expect(rootStyle().getPropertyValue('color-scheme')).toBe(entry.appearance)
+  })
+
+  it('keeps a valid native theme when WebView storage access throws', () => {
+    const entry = splashThemes()['one-dark']
+    ;(window as { __FOLIRA_SPLASH_THEME__?: string }).__FOLIRA_SPLASH_THEME__ = 'one-dark'
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('storage denied', 'SecurityError')
+    })
+    try {
+      runInThisContext(script)
+    } finally {
+      getItem.mockRestore()
+    }
+
+    expect(rootStyle().getPropertyValue('--splash-bg')).toBe(entry.background)
+    expect(rootStyle().getPropertyValue('--splash-progress')).toBe(entry.progress)
   })
 
   it('paints the cached theme onto the document', () => {

@@ -50,17 +50,22 @@
   }
 
   try {
-    const candidates = [
-      window.__FOLIRA_SPLASH_THEME__,
-      window.localStorage.getItem('mt-tauri-theme')
-    ]
     let theme = null
-    // Validate each source before choosing it: a removed native theme id must
-    // not hide a still-valid WebView cache, and vice versa.
-    for (const id of candidates) {
-      if (id && Object.prototype.hasOwnProperty.call(THEMES, id)) {
-        theme = THEMES[id]
-        break
+    const nativeId = window.__FOLIRA_SPLASH_THEME__
+    // Validate the native source first. Reading WebView storage only when
+    // that source is absent or stale also means a SecurityError from storage
+    // cannot discard an otherwise valid native theme.
+    if (nativeId && Object.prototype.hasOwnProperty.call(THEMES, nativeId)) {
+      theme = THEMES[nativeId]
+    }
+    if (!theme) {
+      try {
+        const cachedId = window.localStorage.getItem('mt-tauri-theme')
+        if (cachedId && Object.prototype.hasOwnProperty.call(THEMES, cachedId)) {
+          theme = THEMES[cachedId]
+        }
+      } catch {
+        /* Storage denied: the native source or media fallback still paints. */
       }
     }
     if (!theme) return
