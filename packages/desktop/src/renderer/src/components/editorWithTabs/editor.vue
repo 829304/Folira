@@ -1073,6 +1073,12 @@ const startTargetedImageUpload = async (options: {
     if (typeof options.image === 'string') localSrc = options.image
   }
 
+  // The tab can close while the local copy is being written. Do not create a
+  // task whose result has no document to return to.
+  if (!editorStore.tabs.some((tab) => tab.id === options.tabId)) {
+    return localSrc || (typeof options.image === 'string' ? options.image : '')
+  }
+
   if (localSrc && editor.value) {
     // The placeholder DOM can be one frame behind the imageAction call, and a
     // fast tab switch detaches it. Either way the upload still belongs to the

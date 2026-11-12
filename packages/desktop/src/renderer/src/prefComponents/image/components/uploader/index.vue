@@ -70,7 +70,10 @@ const uploaderOptions: PrefSelectOption<string>[] = Object.keys(getServices()).m
   const { name: label } = services[name as UploaderServiceId]
   return {
     label,
-    value: name
+    value: name,
+    // First phase supports PicGo only; keep the legacy option visible but
+    // disabled instead of letting users configure an uploader that cannot run.
+    disabled: name === 'cliScript'
   }
 })
 const cliScript = ref<string>('')

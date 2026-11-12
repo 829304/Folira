@@ -73,9 +73,13 @@ export const endImageUploadRetry = (task: ImageUploadTask): void => {
 
 /** Settle the pending imageAction promise once. */
 export const settleImageUploadTask = (task: ImageUploadTask, src: string): void => {
-  if (task.settled) return
-  task.settled = true
-  task.resolve(src)
+  if (!task.settled) {
+    task.settled = true
+    task.resolve(src)
+  }
+  // Keep retryable/ready tasks: their notification or activation flush still
+  // needs the record. Done tasks are no longer addressable by any UI.
+  if (task.status === 'done' || task.status === 'discarded') tasks.delete(task.taskId)
 }
 
 /** Resolve retryable tasks whose editor target was rebuilt by a tab switch. */

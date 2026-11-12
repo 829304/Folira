@@ -357,15 +357,15 @@ struct UploadSource {
 
 #[cfg(test)]
 fn resolve_source(request: &PicgoUploadRequest) -> Result<UploadSource, PicgoUploadError> {
-    // `None` keeps production on the system temp directory; only the tests pass
-    // a parent (see `resolve_source_in`).
+    // Test-only convenience: production passes the app data tmp directory from
+    // `temp_dir_for_app`; this default keeps unit tests off the user's temp dir.
     resolve_source_in(request, None)
 }
 
-/// `temp_parent` exists for the tests: a sandboxed Windows test process can be
-/// denied writes in the user's temp directory, so the temp-file tests create
-/// theirs under the crate's `target/` tree instead. Production always passes
-/// `None`, which is `tempfile`'s system temp directory.
+/// `temp_parent` is the directory for decoded bytes. Production passes
+/// `<app-data>/tmp`; a sandboxed Windows test process can be denied writes in
+/// the user's temp directory, so unit tests inject a scratch parent under the
+/// crate's `target/` tree.
 fn resolve_source_in(
     request: &PicgoUploadRequest,
     temp_parent: Option<&Path>,

@@ -27,4 +27,6 @@ export interface PrefControlProps<T> extends PrefControlBaseProps {
 export interface PrefSelectOption<T = string | number> {
   label: string
   value: T
+  /** Rendered but not selectable (e.g. a not-yet-implemented uploader). */
+  disabled?: boolean
 }

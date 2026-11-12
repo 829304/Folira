@@ -95,6 +95,10 @@ describe('image upload task state', () => {
     // The other tab's old engine target is gone after setContent.
     expect(backgroundFailure.settled).toBe(true)
     await expect(backgroundFailure.promise).resolves.toBe('/tmp/loading-b.png')
+    // Retrying after the old imageAction promise settled is intentional: the
+    // retry applies the result through the target in the newly mounted tab,
+    // not through that old promise.
+    expect(beginImageUploadRetry(backgroundFailure)).toBe(true)
   })
 
   it('allows only one retry request per image', () => {
