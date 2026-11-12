@@ -15,6 +15,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tauri::Manager;
 use std::io::Write as _;
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
@@ -116,16 +117,32 @@ pub async fn picgo_status() -> PicgoStatus {
 
 /// Upload one image and return the URL the image host returned.
 #[tauri::command]
-pub async fn picgo_upload(request: PicgoUploadRequest) -> Result<String, PicgoUploadError> {
+pub async fn picgo_upload(
+    app: tauri::AppHandle,
+    request: PicgoUploadRequest,
+) -> Result<String, PicgoUploadError> {
     // Resolved first: a bad source (invalid base64, relative path) must be
     // reported as such, not as a PicGo connection problem.
     //
     // `source` also owns the decoded temp file. The binding lives until the end
     // of this function, so the file exists for the whole request and is deleted
     // by its destructor afterwards — including on the error paths below.
-    let source = resolve_source(&request)?;
+    let temp_parent = temp_dir_for_app(&app);
+    let source = resolve_source_in(&request, temp_parent.as_deref())?;
     let client = client()?;
     upload_path(&client, &base_url(), &source.path).await
+}
+
+/// Keep renderer-supplied bytes inside the app's writable data root.
+///
+/// `tempfile`'s system default can be denied by Windows ACLs (including the
+/// packaged app on some machines); the data root is the one directory the app
+/// is guaranteed to own.
+fn temp_dir_for_app(app: &tauri::AppHandle) -> Option<std::path::PathBuf> {
+    let data = app.try_state::<crate::paths::DataRoot>()?;
+    let dir = data.dir.join("tmp");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 /// Upload the embedded 1x1 PNG through the real code path.
@@ -133,8 +150,8 @@ pub async fn picgo_upload(request: PicgoUploadRequest) -> Result<String, PicgoUp
 /// The settings panel uses this as proof that the image host is configured and
 /// working; success creates a real object in the user's account.
 #[tauri::command]
-pub async fn picgo_test_upload() -> Result<String, PicgoUploadError> {
-    picgo_upload(PicgoUploadRequest {
+pub async fn picgo_test_upload(app: tauri::AppHandle) -> Result<String, PicgoUploadError> {
+    picgo_upload(app, PicgoUploadRequest {
         path: None,
         data_url: Some(format!(
             "data:image/png;base64,{}",
@@ -338,6 +355,7 @@ struct UploadSource {
     _temp: Option<tempfile::NamedTempFile>,
 }
 
+#[cfg(test)]
 fn resolve_source(request: &PicgoUploadRequest) -> Result<UploadSource, PicgoUploadError> {
     // `None` keeps production on the system temp directory; only the tests pass
     // a parent (see `resolve_source_in`).
