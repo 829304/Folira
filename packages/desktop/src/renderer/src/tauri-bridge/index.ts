@@ -73,20 +73,11 @@ const installLocalImageResolver = (): void => {
       const withoutScheme = src.replace(/^file:\/\//i, '')
       const decoded = decodeURIComponent(withoutScheme)
       const path = /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded
-      const normalize = (value: string): string =>
-        value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-      const candidate = normalize(path)
-      // The asset protocol scope is broad because documents can live anywhere;
-      // keep the renderer itself to the document folder and app data. Settings
-      // previews and other windows have no DIRNAME and keep their local URLs.
-      const roots = [window.DIRNAME, window.electron.paths?.userData]
-        .filter((root): root is string => typeof root === 'string' && root.length > 0)
-        .map(normalize)
-      if (!roots.length) return src
-      const allowed = roots.some((root) =>
-        candidate === root || candidate.startsWith(`${root}/`)
-      )
-      return allowed ? convertFileSrc(path) : src
+      // Local images may legitimately live in the project root, a configured
+      // image folder, a `../` sibling directory, or anywhere the user opened a
+      // document. The asset protocol scope therefore has to be broad; limiting
+      // this resolver to one directory broke those normal Markdown layouts.
+      return convertFileSrc(path)
     } catch {
       return src
     }
