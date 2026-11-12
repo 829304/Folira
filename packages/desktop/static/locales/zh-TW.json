@@ -576,7 +576,20 @@
         "picgoDetection": "PicGo 偵測",
         "lastSuccessTime": "上次成功時間",
         "neverDetected": "從未偵測",
-        "neverSuccessful": "從未成功"
+        "neverSuccessful": "從未成功",
+        "picgoServer": {
+          "portReachable": "PicGo 本機服務可連線（尚未驗證上傳）",
+          "portUnreachable": "無法連線 PicGo 本機服務",
+          "uploadVerified": "測試上傳成功",
+          "testWarning": "這會向已設定的圖床傳送一張測試圖片，是否繼續？",
+          "testTitle": "PicGo 服務",
+          "testSuccess": "測試圖片已上傳",
+          "testFailed": "測試上傳失敗",
+          "authRequired": "PicGo 需要重新登入",
+          "checking": "正在檢查 PicGo 本機服務…",
+          "refresh": "重新檢查",
+          "testUpload": "測試上傳"
+        }
       },
       "defaultBehavior": "貼上或拖曳圖片到 Folira 後的預設行為"
     },
@@ -836,7 +849,8 @@
   },
   "common": {
     "cancel": "取消",
-    "ok": "確定"
+    "ok": "確定",
+    "retry": "重試"
   },
   "dialog": {
     "cancel": "取消",
@@ -912,7 +926,26 @@
     "updateTitle": "更新",
     "updateNotAvailableTitle": "暫無更新",
     "updateDownloadedTitle": "更新已下載",
-    "updateAvailableTitle": "有可用更新"
+    "updateAvailableTitle": "有可用更新",
+    "imageUpload": {
+      "failedTitle": "圖片上傳失敗",
+      "failedMessage": "圖片未能上傳：{message}",
+      "retry": "重試",
+      "retryFailed": "重試失敗",
+      "targetGone": "該圖片所屬的文件已不再開啟",
+      "localFallbackFailed": "無法把圖片儲存在文件旁邊",
+      "unsupported": "目前版本不支援該圖片上傳器，請改用 PicGo。",
+      "timeout": "PicGo 未及時回應",
+      "notRunning": "PicGo 未執行",
+      "rejected": "PicGo 拒絕了這次上傳",
+      "invalidUrl": "PicGo 傳回了無效的圖片網址",
+      "invalidResponse": "PicGo 傳回了無法辨識的回應",
+      "httpStatus": "PicGo 傳回了非預期的 HTTP 狀態",
+      "authRequired": "PicGo 需要重新登入",
+      "generic": "圖片上傳失敗",
+      "unsupportedSource": "不支援此圖片來源",
+      "writeFailed": "無法寫入圖片檔案"
+    }
   },
   "store": {
     "editor": {

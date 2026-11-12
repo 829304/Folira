@@ -576,7 +576,20 @@
           "cliScript": "CLI 脚本"
         },
         "pleaseInstall": "请安装",
-        "scriptPath": "脚本路径"
+        "scriptPath": "脚本路径",
+        "picgoServer": {
+          "portReachable": "PicGo 本地服务可访问（尚未验证上传）",
+          "portUnreachable": "无法访问 PicGo 本地服务",
+          "uploadVerified": "测试上传成功",
+          "testWarning": "这会向已配置的图床发送一张测试图片，是否继续？",
+          "testTitle": "PicGo 服务",
+          "testSuccess": "测试图片已上传",
+          "testFailed": "测试上传失败",
+          "authRequired": "PicGo 需要重新登录",
+          "checking": "正在检查 PicGo 本地服务…",
+          "refresh": "重新检查",
+          "testUpload": "测试上传"
+        }
       },
       "defaultBehavior": "粘贴或拖拽图片到 Folira 后的默认行为"
     },
@@ -836,7 +849,8 @@
   },
   "common": {
     "cancel": "取消",
-    "ok": "确定"
+    "ok": "确定",
+    "retry": "重试"
   },
   "dialog": {
     "cancel": "取消",
@@ -912,7 +926,26 @@
     "updateTitle": "更新",
     "updateNotAvailableTitle": "暂无更新",
     "updateDownloadedTitle": "更新已下载",
-    "updateAvailableTitle": "有可用更新"
+    "updateAvailableTitle": "有可用更新",
+    "imageUpload": {
+      "failedTitle": "图片上传失败",
+      "failedMessage": "图片未能上传：{message}",
+      "retry": "重试",
+      "retryFailed": "重试失败",
+      "targetGone": "该图片所属的文档已不再打开",
+      "localFallbackFailed": "无法把图片保存到文档旁边",
+      "unsupported": "当前版本不支持该图片上传器，请使用 PicGo。",
+      "timeout": "PicGo 未及时响应",
+      "notRunning": "PicGo 未运行",
+      "rejected": "PicGo 拒绝了这次上传",
+      "invalidUrl": "PicGo 返回了无效的图片地址",
+      "invalidResponse": "PicGo 返回了无法识别的响应",
+      "httpStatus": "PicGo 返回了意外的 HTTP 状态",
+      "authRequired": "PicGo 需要重新登录",
+      "generic": "图片上传失败",
+      "unsupportedSource": "不支持此图片来源",
+      "writeFailed": "无法写入图片文件"
+    }
   },
   "store": {
     "editor": {

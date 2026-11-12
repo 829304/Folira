@@ -576,7 +576,20 @@
           "cliScript": "CLI Script"
         },
         "pleaseInstall": "Please install",
-        "scriptPath": "Script path"
+        "scriptPath": "Script path",
+        "picgoServer": {
+          "portReachable": "PicGo's local server is reachable — uploads are not verified yet",
+          "portUnreachable": "PicGo's local server is unreachable",
+          "uploadVerified": "Test upload succeeded",
+          "testWarning": "This uploads a small test image to your configured image host. Continue?",
+          "testTitle": "PicGo server",
+          "testSuccess": "Test image uploaded",
+          "testFailed": "Test upload failed",
+          "authRequired": "PicGo needs you to sign in again",
+          "checking": "Checking PicGo's local server…",
+          "refresh": "Check again",
+          "testUpload": "Test upload"
+        }
       },
       "defaultBehavior": "The default behavior after pasting or dragging the image to Folira"
     },
@@ -836,7 +849,8 @@
   },
   "common": {
     "cancel": "Cancel",
-    "ok": "OK"
+    "ok": "OK",
+    "retry": "Retry"
   },
   "dialog": {
     "cancel": "Cancel",
@@ -912,7 +926,26 @@
     "updateTitle": "Update",
     "updateNotAvailableTitle": "Update not Available",
     "updateDownloadedTitle": "Update Downloaded",
-    "updateAvailableTitle": "Update Available"
+    "updateAvailableTitle": "Update Available",
+    "imageUpload": {
+      "failedTitle": "Image upload failed",
+      "failedMessage": "The image could not be uploaded: {message}",
+      "retry": "Retry",
+      "retryFailed": "Retry failed",
+      "targetGone": "The document this image belongs to is no longer open",
+      "localFallbackFailed": "Could not save the image beside the document",
+      "unsupported": "This image uploader is not available in this build. Configure PicGo instead.",
+      "timeout": "PicGo did not answer in time",
+      "notRunning": "PicGo is not running",
+      "rejected": "PicGo refused the upload",
+      "invalidUrl": "PicGo returned an invalid image URL",
+      "invalidResponse": "PicGo returned an unexpected response",
+      "httpStatus": "PicGo returned an unexpected HTTP status",
+      "authRequired": "PicGo needs you to sign in again",
+      "generic": "The image upload failed",
+      "unsupportedSource": "This image source is not supported",
+      "writeFailed": "Could not write the image file"
+    }
   },
   "store": {
     "editor": {

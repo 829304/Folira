@@ -158,7 +158,12 @@ declare global {
   }
 
   interface UploaderAPI {
-    uploadImage(req: unknown): Promise<unknown>
+    /** Resolves to the uploaded image's URL; rejects with a localized message. */
+    uploadImage(req: unknown): Promise<string>
+    /** TCP status of the PicGo local server; `running` does not prove uploads work. */
+    picgoStatus(): Promise<{ running: boolean; port: number }>
+    /** Uploads a generated test image and resolves to its URL. */
+    picgoTestUpload(): Promise<string>
   }
 
   interface FontsAPI {

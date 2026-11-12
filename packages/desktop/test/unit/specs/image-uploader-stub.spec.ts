@@ -1,15 +1,13 @@
-// The image uploader has no implementation here, and has to say so.
+// The image uploader used to be a stub that rejected every request because the
+// Tauri build had no uploader at all. PicGo now lives behind `picgo_upload`, so
+// the bridge forwards real requests and refuses only the uploaders the Rust
+// side does not implement.
 //
-// Electron ran the configured uploader (GitHub, SM.MS, a CLI script) in the main
-// process and returned a URL. The Tauri bridge has no such thing, and the stub
-// used to resolve with `{}`. `editor.vue` takes whatever comes back as the
-// image's path, so an empty object was written into the document — and then to
-// disk — as `[object Object]`, with no warning anywhere.
-//
-// A rejection reaches the `catch` in `editor.vue` that exists for this case: it
-// shows the "Upload Image" warning and saves the image beside the document
-// instead. So the requirement is not "the uploader works", which it does not,
-// but "the uploader fails in the way the caller already handles".
+// The bug this guards against is unchanged: the old stub resolved with `{}`,
+// and `editor.vue` wrote whatever came back into the document as the image's
+// path — an `![]()` whose URL read `[object Object]`, saved to disk, with
+// nothing said. A rejection reaches the `catch` written for that case, so an
+// unsupported uploader must keep throwing rather than resolving.
 
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
@@ -18,22 +16,25 @@ import { resolve } from 'path'
 const source = (relative: string): string =>
   readFileSync(resolve(__dirname, '../../../src/renderer/src', relative), 'utf-8')
 
-describe('the image uploader stub', () => {
-  it('rejects instead of resolving with a value the caller would insert', () => {
+describe('the image uploader bridge', () => {
+  it('wires the real uploader instead of a rejecting stub', () => {
     const bridge = source('tauri-bridge/index.ts')
-    const stub = bridge.slice(bridge.indexOf('uploader: {'), bridge.indexOf('fonts: {'))
+    const uploader = bridge.slice(bridge.indexOf('uploader: {'), bridge.indexOf('fonts: {'))
 
-    expect(stub, 'the stub must throw').toMatch(/throw /)
-    // The shape that caused the bug: an async function whose body is a value.
-    expect(stub, 'resolving with an object is what wrote [object Object]').not.toMatch(
-      /uploadImage:\s*async\(\)\s*=>\s*\(\{/
+    expect(uploader).toContain('uploadImage')
+    expect(uploader).toContain('picgoStatus')
+    expect(uploader).toContain('picgoTestUpload')
+    // The shape that caused the bug: an async function whose body always throws.
+    expect(uploader, 'this is the stub the real bridge replaced').not.toMatch(
+      /uploadImage:\s*async\(\)\s*:\s*Promise<never>/
     )
   })
 
-  it('fails with a translated message, since the caller shows it to the user', () => {
-    const bridge = source('tauri-bridge/index.ts')
+  it('fails unsupported uploaders with a translated message, since the caller shows it', () => {
+    const upload = source('tauri-bridge/upload.ts')
 
-    expect(bridge).toContain("t('notifications.imageUploaderUnavailable')")
+    expect(upload).toContain("t('notifications.imageUpload.unsupported')")
+    expect(upload).toMatch(/currentUploader\s*!==\s*'picgo'/)
   })
 
   it('still has the fallback the rejection is meant to reach', () => {

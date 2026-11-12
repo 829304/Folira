@@ -10,10 +10,10 @@
 // the one-shot boot-info handshake that the old synchronous
 // `ipcRenderer.sendSync('mt::boot-info')` provided.
 //
-// Scope note (phase 1): only the fs/shell/clipboard/paths/cmd/window/boot
-// channels are wired to real Rust commands. App-lifecycle, menu, watcher,
-// ripgrep, uploader and updater channels are stubbed to degrade gracefully
-// (warn + resolve) until phases 2–7 land their Rust handlers.
+// Scope note (phase 1): only the fs/shell/clipboard/paths/cmd/window/boot and
+// PicGo upload channels are wired to real Rust commands. App-lifecycle, menu,
+// watcher, ripgrep, fonts and updater channels are stubbed to degrade
+// gracefully (warn + resolve) until their Rust handlers land.
 
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -40,6 +40,7 @@ import {
 import { exportDocument, printDocument, type ExportPayload } from './export'
 import { askForImagePath, moveOpenFileTo, renameOpenFile } from './files'
 import { askForImageAutoPath } from './image-path'
+import { picgoStatus, picgoTestUpload, uploadImage } from './upload'
 import { askForImportFile, canImportWithPandoc, importWithPandoc } from './import'
 import { getPrefKeybindings, sendKeybindings } from './keybindings'
 import {
@@ -774,8 +775,8 @@ const buildRipgrep = () => {
   }
 }
 
-// Channels for upload/fonts that still need a Rust home; stubbed so imports
-// resolve and the app boots.
+// Channels that still need a Rust home; stubbed so imports resolve and the app
+// boots.
 const stubbedExtras = () => ({
   commandExists: { exists: (name: string) => routedInvoke('mt::cmd::exists', [name]) },
   i18nUtils: {
@@ -783,19 +784,13 @@ const stubbedExtras = () => ({
       invoke('load_locale', { lang: language }).then((v) => (v as Record<string, unknown>) ?? {})
   },
   ripgrep: buildRipgrep(),
-  // Rejects rather than resolves. Electron ran the configured uploader in the
-  // main process and returned a URL; there is no such implementation here, and
-  // resolving with an empty object meant `editor.vue` wrote it into the
-  // document as the image's path — an `![]()` whose URL read `[object Object]`,
-  // saved to disk, with nothing said. Rejecting reaches the `catch` written for
-  // exactly this: it warns, then saves the image beside the document instead.
-  //
-  // The message is what the user sees, so `editor.vue` renders it directly.
-  uploader: {
-    uploadImage: async(): Promise<never> => {
-      throw t('notifications.imageUploaderUnavailable')
-    }
-  },
+  // PicGo's local server is the only uploader the Tauri build implements.
+  // `upload.ts` normalizes the renderer payload into the request the Rust
+  // commands take and turns their `{code, detail}` failures into the message
+  // the editor shows; the CLI-script uploader is refused there with a localized
+  // reason rather than resolving with a value the caller would insert as an
+  // image path.
+  uploader: { uploadImage, picgoStatus, picgoTestUpload },
   // Empty, not stubbed-and-forgotten: a WebView cannot enumerate installed
   // fonts, and deriving family names from font *filenames* would produce names
   // that do not exist ("msyh.ttc" is Microsoft YaHei). The picker falls back to
