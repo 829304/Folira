@@ -42,6 +42,21 @@ notify = "6"
 # heading. See commands/markdown.rs.
 encoding_rs = "0.8"
 chardetng = "0.1"
+# PicGo's upload API is a plain-HTTP server on 127.0.0.1, so the TLS, cookie
+# and system-proxy features would only add weight. `json` gives request/response
+# JSON handling; `no_proxy` is set at the call site because a system proxy must
+# never be asked to reach the loopback server.
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+# A pasted image arrives as a data URL or raw base64 and becomes a file PicGo
+# can read from disk.
+base64 = "0.23"
+# The upload only accepts a path, so the decoded image lives in a temp file that
+# has to disappear even when the request fails.
+tempfile = "3"
+
+[dev-dependencies]
+# Runtime for the `#[tokio::test]` fake-server tests in commands/picgo.rs.
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [features]
 # Enabled by tauri when building for production; forwarded from tauri.conf.json.

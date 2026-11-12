@@ -5,6 +5,7 @@ pub mod fs;
 pub mod glob;
 pub mod markdown;
 pub mod paths;
+pub mod picgo;
 pub mod project;
 pub mod search;
 pub mod watcher;

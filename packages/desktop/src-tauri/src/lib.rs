@@ -187,6 +187,10 @@ pub fn run() {
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,
+            // PicGo uploader — talks to PicGo's own local upload server
+            commands::picgo::picgo_status,
+            commands::picgo::picgo_upload,
+            commands::picgo::picgo_test_upload,
             // boot
             commands::boot::boot_info,
             commands::boot::load_locale,
