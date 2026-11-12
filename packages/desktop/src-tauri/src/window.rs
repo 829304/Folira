@@ -11,14 +11,15 @@
 //! window-state plugin writes into the per-user config directory, which this
 //! build is trying not to use.
 
+use std::collections::HashMap;
 use std::error::Error;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    utils::config::Color, AppHandle, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 
 use crate::paths::DataRoot;
@@ -106,6 +107,110 @@ impl Default for WindowState {
 /// resize keeps the rectangle to restore current.
 pub struct Geometry(Mutex<WindowState>);
 
+#[derive(Clone, Copy, Debug)]
+struct WorkArea {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SizeLimits {
+    min_width: f64,
+    min_height: f64,
+    fallback_width: f64,
+    fallback_height: f64,
+}
+
+/// Keep a restored window inside the monitor it is about to be placed on.
+///
+/// `preserve_position` is false when the saved point no longer names a live
+/// monitor; in that case the window is centred on the chosen fallback monitor.
+/// A window larger than the work area is clamped to it. If even the configured
+/// minimum cannot fit, the minimum wins and the top-left corner stays visible.
+fn constrain_saved_geometry(
+    state: &mut WindowState,
+    area: WorkArea,
+    limits: SizeLimits,
+    preserve_position: bool,
+) {
+    let scale = if area.scale > 0.0 { area.scale } else { 1.0 };
+    let logical_width = f64::from(area.width) / scale;
+    let logical_height = f64::from(area.height) / scale;
+    let saved_width = state.width.unwrap_or(limits.fallback_width);
+    let saved_height = state.height.unwrap_or(limits.fallback_height);
+
+    let width = saved_width
+        .min(logical_width.max(limits.min_width))
+        .max(limits.min_width);
+    let height = saved_height
+        .min(logical_height.max(limits.min_height))
+        .max(limits.min_height);
+    state.width = Some(width);
+    state.height = Some(height);
+
+    let physical_width = width * scale;
+    let physical_height = height * scale;
+    let left = f64::from(area.x);
+    let top = f64::from(area.y);
+    let max_x = left + (f64::from(area.width) - physical_width).max(0.0);
+    let max_y = top + (f64::from(area.height) - physical_height).max(0.0);
+    let centered_x = left + (f64::from(area.width) - physical_width).max(0.0) / 2.0;
+    let centered_y = top + (f64::from(area.height) - physical_height).max(0.0) / 2.0;
+
+    if preserve_position {
+        if let (Some(x), Some(y)) = (state.x, state.y) {
+            state.x = Some(x.clamp(left, max_x));
+            state.y = Some(y.clamp(top, max_y));
+        } else {
+            state.x = Some(centered_x);
+            state.y = Some(centered_y);
+        }
+    } else {
+        state.x = Some(centered_x);
+        state.y = Some(centered_y);
+    }
+}
+
+/// The native surface before the first WebView frame follows the stored theme.
+///
+/// `preferences.json.theme` is only written after `applyThemeSet` succeeds, so
+/// it is a better native pre-paint hint than a hovered preview. The generated
+/// map keeps the colour list in lockstep with the renderer manifest.
+fn stored_theme_background(data: &DataRoot) -> Option<Color> {
+    let text = std::fs::read_to_string(data.preferences()).ok()?;
+    let preferences: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let theme = preferences.get("theme")?.as_str()?;
+    let backgrounds: HashMap<String, String> =
+        serde_json::from_str(include_str!("splash-themes.json")).ok()?;
+    backgrounds.get(theme)?.parse().ok()
+}
+
+/// Pick the monitor whose geometry the saved window belongs to.
+///
+/// `preserve_position` is true only when the saved physical point is still on
+/// a live monitor. A disconnected monitor has no point there, so the caller
+/// falls back to the primary monitor and centres the window.
+fn target_monitor_for_restore(
+    app: &AppHandle,
+    state: &WindowState,
+) -> (Option<Monitor>, bool) {
+    if let (Some(x), Some(y)) = (state.x, state.y) {
+        if let Ok(Some(monitor)) = app.monitor_from_point(x, y) {
+            return (Some(monitor), true);
+        }
+    }
+
+    let monitor = app
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.available_monitors().ok()?.into_iter().next());
+    (monitor, false)
+}
+
 /// Build the main window.
 ///
 /// The config entry carries the size, minimums, background colour and the
@@ -133,12 +238,35 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
         state.height = Some(height);
         state.x = x;
         state.y = y;
+    } else if let (Some(monitor), preserve_position) = target_monitor_for_restore(app, &state) {
+        let work = monitor.work_area();
+        constrain_saved_geometry(
+            &mut state,
+            WorkArea {
+                x: work.position.x,
+                y: work.position.y,
+                width: work.size.width,
+                height: work.size.height,
+                scale: monitor.scale_factor(),
+            },
+            SizeLimits {
+                min_width: config.min_width.unwrap_or(0.0).max(1.0),
+                min_height: config.min_height.unwrap_or(0.0).max(1.0),
+                fallback_width: config.width,
+                fallback_height: config.height,
+            },
+            preserve_position,
+        );
     }
 
     // WebView2 appends its own `EBWebView` segment, so the directory handed to
     // it is the data root itself — the profile lands at `<data>/EBWebView`.
     let mut builder =
         WebviewWindowBuilder::from_config(app, &config)?.data_directory(data.dir.clone());
+
+    if let Some(background) = stored_theme_background(data) {
+        builder = builder.background_color(background);
+    }
 
     if let (Some(width), Some(height)) = (state.width, state.height) {
         builder = builder.inner_size(width, height);
@@ -622,14 +750,16 @@ pub async fn open_settings_window(app: AppHandle, url: String) -> Result<(), Str
     };
 
     let data = app.state::<DataRoot>();
-    let window = WebviewWindowBuilder::new(&app, "settings", target)
+    let mut builder = WebviewWindowBuilder::new(&app, "settings", target)
         .title("Folira")
         .inner_size(950.0, 650.0)
         .min_inner_size(800.0, 500.0)
         .decorations(false)
-        .data_directory(data.dir.clone())
-        .build()
-        .map_err(|error| error.to_string())?;
+        .data_directory(data.dir.clone());
+    if let Some(background) = stored_theme_background(&data) {
+        builder = builder.background_color(background);
+    }
+    let window = builder.build().map_err(|error| error.to_string())?;
 
     // Centring is cosmetic: a window placed by the OS default is still usable,
     // so a failure here must not report the settings page as unopenable.
@@ -681,6 +811,44 @@ fn center_over(
 mod geometry_tests {
     use super::*;
 
+    fn saved_geometry(
+        width: f64,
+        height: f64,
+        x: f64,
+        y: f64,
+        maximized: bool,
+    ) -> WindowState {
+        WindowState {
+            width: Some(width),
+            height: Some(height),
+            x: Some(x),
+            y: Some(y),
+            version: STATE_VERSION,
+            logical: false,
+            maximized,
+            fullscreen: false,
+        }
+    }
+
+    fn work(width: u32, height: u32, scale: f64) -> WorkArea {
+        WorkArea {
+            x: 0,
+            y: 0,
+            width,
+            height,
+            scale,
+        }
+    }
+
+    fn limits() -> SizeLimits {
+        SizeLimits {
+            min_width: 550.0,
+            min_height: 400.0,
+            fallback_width: 1440.0,
+            fallback_height: 900.0,
+        }
+    }
+
     fn legacy(logical: bool) -> WindowState {
         WindowState {
             width: Some(1200.0),
@@ -728,6 +896,74 @@ mod geometry_tests {
     }
 
     #[test]
+    fn restored_geometry_is_preserved_when_it_fits() {
+        let mut state = saved_geometry(1440.0, 900.0, 100.0, 80.0, false);
+        constrain_saved_geometry(&mut state, work(1920, 1040, 1.0), limits(), true);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(1440.0), Some(900.0), Some(100.0), Some(80.0))
+        );
+    }
+
+    #[test]
+    fn restored_geometry_shrinks_to_a_smaller_work_area() {
+        let mut state = saved_geometry(1600.0, 1000.0, 200.0, 100.0, false);
+        constrain_saved_geometry(&mut state, work(1366, 728, 1.0), limits(), true);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(1366.0), Some(728.0), Some(0.0), Some(0.0))
+        );
+    }
+
+    #[test]
+    fn restored_geometry_moves_a_fitting_window_back_into_the_work_area() {
+        let mut state = saved_geometry(800.0, 600.0, 1300.0, 500.0, false);
+        constrain_saved_geometry(&mut state, work(1920, 1040, 1.0), limits(), true);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(800.0), Some(600.0), Some(1120.0), Some(440.0))
+        );
+    }
+
+    #[test]
+    fn restored_logical_size_respects_the_target_scale() {
+        let mut state = saved_geometry(1600.0, 1000.0, 100.0, 100.0, false);
+        constrain_saved_geometry(&mut state, work(3840, 2080, 2.0), limits(), true);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(1600.0), Some(1000.0), Some(100.0), Some(80.0))
+        );
+    }
+
+    #[test]
+    fn restored_geometry_clamps_at_high_dpi_when_too_large() {
+        let mut state = saved_geometry(3000.0, 1500.0, 100.0, 100.0, false);
+        constrain_saved_geometry(&mut state, work(3840, 2080, 2.0), limits(), true);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(1920.0), Some(1040.0), Some(0.0), Some(0.0))
+        );
+    }
+
+    #[test]
+    fn disconnected_monitor_recentres_on_the_fallback_work_area() {
+        let mut state = saved_geometry(1440.0, 900.0, 5000.0, 3000.0, false);
+        constrain_saved_geometry(&mut state, work(1920, 1040, 1.0), limits(), false);
+        assert_eq!(
+            (state.width, state.height, state.x, state.y),
+            (Some(1440.0), Some(900.0), Some(240.0), Some(70.0))
+        );
+    }
+
+    #[test]
+    fn restored_maximized_state_is_preserved_after_constraining() {
+        let mut state = saved_geometry(1440.0, 900.0, 5000.0, 3000.0, true);
+        constrain_saved_geometry(&mut state, work(1920, 1040, 1.0), limits(), false);
+        assert!(state.maximized);
+        assert!(!state.fullscreen);
+    }
+
+    #[test]
     fn only_the_editor_window_counts_as_the_editor() {
         assert!(is_editor_window(MAIN_WINDOW_LABEL));
         assert!(!is_editor_window("settings"));
@@ -756,6 +992,46 @@ mod geometry_tests {
         let state = normalize_at_scale(normalize_at_scale(legacy(true), 1.5), 2.0);
         assert_eq!((state.x, state.y), (Some(-1350.0), Some(150.0)));
         assert_eq!(state.width, Some(1200.0));
+    }
+
+    fn scratch_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn native_splash_background_follows_the_stored_theme() {
+        let dir = scratch_dir("folira-splash-theme");
+        std::fs::write(
+            dir.join("preferences.json"),
+            r#"{"theme":"one-dark"}"#,
+        )
+        .unwrap();
+        let data = crate::paths::DataRoot {
+            dir: dir.clone(),
+            origin: crate::paths::Origin::Explicit,
+        };
+
+        assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x2c, 0x34, 255)));
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn native_splash_background_is_absent_without_a_preference() {
+        let dir = scratch_dir("folira-splash-empty");
+        let data = crate::paths::DataRoot {
+            dir: dir.clone(),
+            origin: crate::paths::Origin::Explicit,
+        };
+
+        assert_eq!(stored_theme_background(&data), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
