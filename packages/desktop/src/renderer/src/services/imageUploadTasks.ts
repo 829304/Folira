@@ -110,13 +110,22 @@ export const cancelImageUploadTasksForTab = (tabId: string): void => {
 export const materializePendingImageLocals = (tabId: string, markdown: string): string => {
   let result = markdown
   for (const task of imageUploadTasksForTab(tabId)) {
-    if (!task.localSrc) continue
-    if (task.status !== 'uploading' && task.status !== 'retryable') continue
+    let src: string | null = null
+    if (task.status === 'ready') {
+      src = task.finalSrc ?? task.localSrc
+    } else if (
+      task.status === 'ready-local' ||
+      task.status === 'uploading' ||
+      task.status === 'retryable'
+    ) {
+      src = task.localSrc
+    }
+    if (!src) continue
     const start = result.indexOf(`![${task.targetId}](`)
     if (start < 0) continue
     const end = result.indexOf(')', start)
     if (end < 0) continue
-    const encoded = task.localSrc
+    const encoded = src
       .replace(/#/g, '%23')
       .replace(/ /g, '%20')
       .replace(/\(/g, '%28')

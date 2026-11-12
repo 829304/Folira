@@ -129,6 +129,29 @@ describe('image upload task state', () => {
     expect(serialized).toBe('![loading-bg](/docs/assets/hash-image%20name.png)\n')
   })
 
+  it('writes the remote URL when a background upload has already succeeded', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-bg'),
+      localSrc: '/docs/assets/hash-image.png'
+    })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    expect(materializePendingImageLocals('tab-a', '![loading-bg](data:image/png;base64,AAAA)\n'))
+      .toBe('![loading-bg](https://cdn.example.com/image.png)\n')
+  })
+
+  it('writes the local path when a background task was dismissed locally', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-bg'),
+      localSrc: '/docs/assets/hash-image.png'
+    })
+    task.status = 'ready-local'
+
+    expect(materializePendingImageLocals('tab-a', '![loading-bg](data:image/png;base64,AAAA)\n'))
+      .toBe('![loading-bg](/docs/assets/hash-image.png)\n')
+  })
+
   it('cancels every task for a closed tab', async() => {
     const first = createImageUploadTask(taskInput('loading-a'))
     const second = createImageUploadTask(taskInput('loading-b', 'tab-b'))
