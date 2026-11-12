@@ -157,6 +157,8 @@ describe('window measurement wiring', () => {
     expect(sideBar).toMatch(/layoutStore\.clampSideBarWidth\(sideBarViewWidth\.value\)/)
     expect(sideBar).toMatch(/startWidth = finalSideBarWidth\.value/)
     expect(sideBar).toMatch(/if \(!isDragging\)[\s\S]*sideBarViewWidth\.value = \+width/)
+    expect(sideBar).toMatch(/dragMoved = false/)
+    expect(sideBar).toMatch(/if \(!dragMoved\)/)
   })
 
   it('keeps the editor and its notifications on effectiveSideBarWidth', () => {

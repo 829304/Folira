@@ -72,6 +72,7 @@ const { rightColumn, showSideBar, sideBarWidth } = storeToRefs(layoutStore)
 // rewrite the preference.
 const sideBarViewWidth = ref<number>(+sideBarWidth.value)
 let isDragging = false
+let dragMoved = false
 
 // The preference can also change outside a drag (session restore, another
 // window, an icon toggle). Mirror it into the preview whenever no drag owns it.
@@ -102,12 +103,17 @@ onMounted(() => {
       isDragging = false
       document.removeEventListener('mousemove', mouseMoveHandler, false)
       document.removeEventListener('mouseup', mouseUpHandler, false)
+      if (!dragMoved) {
+        sideBarViewWidth.value = +sideBarWidth.value
+        return
+      }
       layoutStore.CHANGE_SIDE_BAR_WIDTH(
         currentSideBarWidth < MIN_SIDE_BAR_WIDTH ? MIN_SIDE_BAR_WIDTH : currentSideBarWidth
       )
     }
 
     const mouseMoveHandler = (event: MouseEvent): void => {
+      dragMoved = true
       const offset = event.clientX - startX
       currentSideBarWidth = startWidth + offset
       sideBarViewWidth.value = currentSideBarWidth
@@ -120,6 +126,7 @@ onMounted(() => {
       // the sidebar does not jump on the first mousemove.
       startWidth = finalSideBarWidth.value
       currentSideBarWidth = startWidth
+      dragMoved = false
       isDragging = true
       document.addEventListener('mousemove', mouseMoveHandler, false)
       document.addEventListener('mouseup', mouseUpHandler, false)
