@@ -6,7 +6,7 @@ import DeleteIcon from '../../assets/icons/delete/2.png';
 import ImageIcon from '../../assets/icons/image/2.png';
 import ImageFailIcon from '../../assets/icons/image_fail/2.png';
 import { CLASS_NAMES } from '../../config';
-import { getImageSrc, usesDefaultObjectSize } from '../../utils/image';
+import { getImageSrc, resolveDisplayImageSrc, usesDefaultObjectSize } from '../../utils/image';
 
 function renderIcon(h: H, className: string, icon: string) {
     // A `<span>`, not an `<a>`: these hover controls carry no href, and an `<a>`
@@ -94,7 +94,7 @@ export default function image(
             Object.entries(token.attrs).filter((entry): entry is [string, string] => entry[1] !== null),
         );
         ({ id, isSuccess, url: resolvedUrl, width: naturalWidth, height: naturalHeight }
-            = this.loadImageAsync(imageSrc, attrs));
+            = this.loadImageAsync({ ...imageSrc, src: resolveDisplayImageSrc(imageSrc.src) }, attrs));
     }
 
     // What the rendered <img> actually points at. For local files this is the

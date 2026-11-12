@@ -180,6 +180,23 @@ export function imageToMarkdown({ src, alt = '', title = '' }: { src: string; al
     return `![${alt}](${encodeImageSrc(src)}${caption})`;
 }
 
+/**
+ * Map a resolved local `file:` URL to the embedder's display URL.
+ *
+ * Tauri WebViews reject `file:` images from an HTTP document origin. The
+ * desktop bridge installs a resolver (Tauri's asset protocol); plain Muya and
+ * tests keep raw `file:` URLs. Only rendering uses this — token/source and
+ * upload paths stay untouched.
+ */
+export function resolveDisplayImageSrc(src: string): string {
+    if (!src.startsWith('file:'))
+        return src;
+    const resolver = typeof window === 'undefined'
+        ? undefined
+        : Reflect.get(window, '__FOLIRA_RESOLVE_IMAGE_SRC__');
+    return typeof resolver === 'function' ? resolver(src) : src;
+}
+
 export function correctImageSrc(src: string) {
     if (src) {
     // Fix ASCII and UNC paths on Windows (#1997).

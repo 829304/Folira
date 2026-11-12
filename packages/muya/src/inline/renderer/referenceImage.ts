@@ -2,7 +2,7 @@ import type { ReferenceImageToken } from '../model/types';
 import type Renderer from './index';
 import type { ISyntaxRenderOptions } from './types';
 import { CLASS_NAMES } from '../../config';
-import { getImageSrc } from '../../utils/image';
+import { getImageSrc, resolveDisplayImageSrc } from '../../utils/image';
 import { normalizeReferenceLabel } from '../referenceLabel';
 
 // reference_image
@@ -32,7 +32,7 @@ export default function referenceImage(
     let selector;
     if (src) {
         ({ id, isSuccess, url: resolvedSrc } = this.loadImageAsync(
-            imageSrc,
+            { ...imageSrc, src: resolveDisplayImageSrc(imageSrc.src) },
             { alt, title },
             className,
             CLASS_NAMES.MU_COPY_REMOVE,

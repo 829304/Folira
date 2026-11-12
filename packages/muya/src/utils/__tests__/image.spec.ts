@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { checkImageContentType, getImageSrc, loadImage, usesDefaultObjectSize } from '../image';
+import { checkImageContentType, getImageSrc, loadImage, resolveDisplayImageSrc, usesDefaultObjectSize } from '../image';
 
 // Relative image paths must resolve against the current document directory after migration.
 
@@ -20,6 +20,31 @@ function withDirname(dirname: string | undefined, fn: () => void) {
 
 afterEach(() => {
     window.DIRNAME = undefined;
+    Reflect.deleteProperty(window, '__FOLIRA_RESOLVE_IMAGE_SRC__');
+});
+
+describe('resolveDisplayImageSrc', () => {
+    it('leaves non-file sources untouched and does not call the host resolver', () => {
+        const resolver = vi.fn((src: string) => `asset:${src}`);
+        Reflect.set(window, '__FOLIRA_RESOLVE_IMAGE_SRC__', resolver);
+
+        expect(resolveDisplayImageSrc('https://example.com/a.png')).toBe('https://example.com/a.png');
+        expect(resolveDisplayImageSrc('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA');
+        expect(resolver).not.toHaveBeenCalled();
+    });
+
+    it('routes file URLs through the host resolver installed by the desktop bridge', () => {
+        Reflect.set(window, '__FOLIRA_RESOLVE_IMAGE_SRC__', (src: string) =>
+            `asset://localhost/${encodeURIComponent(src)}`);
+
+        expect(resolveDisplayImageSrc('file:///C:/notes/a b.png')).toBe(
+            'asset://localhost/file%3A%2F%2F%2FC%3A%2Fnotes%2Fa%20b.png',
+        );
+    });
+
+    it('keeps the local file URL when no host resolver is installed', () => {
+        expect(resolveDisplayImageSrc('file:///tmp/a.png')).toBe('file:///tmp/a.png');
+    });
 });
 
 describe('checkImageContentType (#3837)', () => {
