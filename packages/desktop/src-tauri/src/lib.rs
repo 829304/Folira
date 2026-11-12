@@ -144,6 +144,7 @@ pub fn run() {
             // Geometry is written before the editor destroys itself; the exit
             // hook alone is too late once the window is gone.
             window::remember_window_state,
+            window::remember_splash_theme,
             // A quit the user cancelled must not linger: the next plain close
             // of the editor would take the settings window down with it.
             window::cancel_quit,

@@ -43,13 +43,16 @@ describe('window state', () => {
     expect(window).toContain('maximized')
   })
 
-  it('restores neither decorations nor visibility', () => {
+  it('does not restore decorations or a saved visibility flag', () => {
     // Only the editor window is restored from state; the settings window is
     // built with fixed flags, and `.decorations(false)` there is a choice rather
-    // than something the state file can flip.
+    // than something the state file can flip. The editor is built hidden on
+    // purpose so its native backdrop can be painted before the first frame,
+    // then shown; that is not a restored visibility flag.
     const editor = window.slice(window.indexOf('pub fn create('), window.indexOf('pub fn save('))
     expect(editor).not.toContain('.decorations(')
-    expect(editor).not.toContain('.visible(')
+    expect(editor).toContain('.visible(false)')
+    expect(editor).toContain('.show()')
   })
 
   it('only restores a position on a monitor that still exists', () => {

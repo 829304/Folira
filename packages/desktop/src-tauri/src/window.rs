@@ -180,12 +180,42 @@ fn constrain_saved_geometry(
 /// it is a better native pre-paint hint than a hovered preview. The generated
 /// map keeps the colour list in lockstep with the renderer manifest.
 fn stored_theme_background(data: &DataRoot) -> Option<Color> {
-    let text = std::fs::read_to_string(data.preferences()).ok()?;
-    let preferences: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let theme = preferences.get("theme")?.as_str()?;
+    let cached = std::fs::read_to_string(data.splash_theme()).ok();
+    let preference_text = std::fs::read_to_string(data.preferences()).ok();
+    let preference: Option<serde_json::Value> = preference_text
+        .as_deref()
+        .and_then(|text| serde_json::from_str(text).ok());
+    let theme = cached
+        .as_deref()
+        .map(str::trim)
+        .filter(|theme| !theme.is_empty())
+        .or_else(|| preference.as_ref()?.get("theme")?.as_str())?;
     let backgrounds: HashMap<String, String> =
         serde_json::from_str(include_str!("splash-themes.json")).ok()?;
     backgrounds.get(theme)?.parse().ok()
+}
+
+/// Paint the native surface before the document paints.
+///
+/// With no saved theme at all (a green install), follow the OS appearance so a
+/// light desktop does not get a dark rectangle under the splash. The window is
+/// built hidden, painted, positioned, then shown: the first visible frame is the
+/// already-themed splash rather than a flash of either fallback colour.
+fn system_background(window: &WebviewWindow) -> Color {
+    match window.theme() {
+        Ok(tauri::Theme::Dark) => Color(0x28, 0x28, 0x28, 255),
+        _ => Color(0xfa, 0xfa, 0xfa, 255),
+    }
+}
+
+#[tauri::command]
+pub fn remember_splash_theme(app: AppHandle, theme: String) {
+    let Ok(data) = app.try_state::<DataRoot>().ok_or("no data root") else {
+        return;
+    };
+    if let Err(err) = std::fs::write(data.splash_theme(), theme) {
+        eprintln!("[window] could not cache the splash theme: {err}");
+    }
 }
 
 /// Pick the monitor whose geometry the saved window belongs to.
@@ -272,7 +302,11 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
         builder = builder.inner_size(width, height);
     }
 
-    let window = builder.build()?;
+    // Hidden until the native backdrop is known: this is the frame between the
+    // window surface appearing and the document's splash painting.
+    let window = builder.visible(false).build()?;
+    let background = stored_theme_background(data).unwrap_or_else(|| system_background(&window));
+    let _ = window.set_background_color(Some(background));
 
     // Place the window only where the user can still reach it: a monitor that
     // was unplugged since the last run must not strand the window off-screen
@@ -290,6 +324,7 @@ pub fn create(app: &AppHandle, data: &DataRoot) -> Result<(), Box<dyn Error>> {
     } else if state.maximized {
         let _ = window.maximize();
     }
+    let _ = window.show();
 
     // A fresh editor window means the app is in use again: a quit the user
     // cancelled must not make the next ordinary close take the settings
@@ -1017,6 +1052,11 @@ mod geometry_tests {
         };
 
         assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x2c, 0x34, 255)));
+
+        // A later successful apply caches its id in the data root; it must win
+        // over the older preference until that preference is updated.
+        std::fs::write(data.splash_theme(), "dark").unwrap();
+        assert_eq!(stored_theme_background(&data), Some(Color(0x28, 0x28, 0x28, 255)));
 
         std::fs::remove_dir_all(&dir).unwrap();
     }

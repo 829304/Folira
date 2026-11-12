@@ -51,6 +51,11 @@ impl DataRoot {
     pub fn window_state(&self) -> PathBuf {
         self.dir.join("window-state.json")
     }
+
+    /// The last theme whose splash palette actually reached the screen.
+    pub fn splash_theme(&self) -> PathBuf {
+        self.dir.join("splash-theme.json")
+    }
 }
 
 /// Resolve the data root.
