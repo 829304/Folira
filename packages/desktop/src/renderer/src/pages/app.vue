@@ -233,6 +233,10 @@ onMounted(async () => {
   // table is built — that happens before the app is even marked mounted.
   markStartup('commands ready')
   layoutStore.LISTEN_FOR_LAYOUT()
+  // The rendered sidebar width is capped from the window's client width, so
+  // the measurement has to follow the layout listeners: the editor and the
+  // in-editor notifications both subtract `effectiveSideBarWidth` from it.
+  layoutStore.LISTEN_FOR_VIEWPORT()
   listenForMainStore.LISTEN_FOR_EDIT()
   preferencesStore.LISTEN_FOR_VIEW()
   listenForMainStore.LISTEN_FOR_SHOW_DIALOG()

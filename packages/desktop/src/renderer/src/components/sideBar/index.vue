@@ -47,8 +47,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick } from 'vue'
-import { useLayoutStore } from '@/store/layout'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { MIN_SIDE_BAR_WIDTH, useLayoutStore } from '@/store/layout'
 import { useProjectStore } from '@/store/project'
 import { useEditorStore } from '@/store/editor'
 
@@ -65,9 +65,19 @@ const editorStore = useEditorStore()
 const sideBar = ref<HTMLDivElement | null>(null)
 const dragBar = ref<HTMLDivElement | null>(null)
 
-const sideBarViewWidth = ref(280)
-
 const { rightColumn, showSideBar, sideBarWidth } = storeToRefs(layoutStore)
+
+// Drag preview only. The store keeps the user's preferred width and the
+// viewport cap is applied at render time, so a narrow window never has to
+// rewrite the preference.
+const sideBarViewWidth = ref<number>(+sideBarWidth.value)
+let isDragging = false
+
+// The preference can also change outside a drag (session restore, another
+// window, an icon toggle). Mirror it into the preview whenever no drag owns it.
+watch(sideBarWidth, (width) => {
+  if (!isDragging) sideBarViewWidth.value = +width
+})
 
 const { projectTree } = storeToRefs(projectStore)
 const { tabs } = storeToRefs(editorStore)
@@ -75,7 +85,7 @@ const { tabs } = storeToRefs(editorStore)
 const finalSideBarWidth = computed<number>(() => {
   if (!showSideBar.value) return 0
   if (rightColumn.value === '') return 45
-  return sideBarViewWidth.value < 220 ? 220 : sideBarViewWidth.value
+  return layoutStore.clampSideBarWidth(sideBarViewWidth.value)
 })
 
 onMounted(() => {
@@ -83,15 +93,18 @@ onMounted(() => {
     const dragBarEl = dragBar.value
     if (!dragBarEl) return
     let startX = 0
-    let currentSideBarWidth = +sideBarWidth.value
+    let currentSideBarWidth = finalSideBarWidth.value
     let startWidth = currentSideBarWidth
 
-    sideBarViewWidth.value = currentSideBarWidth
+    sideBarViewWidth.value = +sideBarWidth.value
 
     const mouseUpHandler = (): void => {
+      isDragging = false
       document.removeEventListener('mousemove', mouseMoveHandler, false)
       document.removeEventListener('mouseup', mouseUpHandler, false)
-      layoutStore.CHANGE_SIDE_BAR_WIDTH(currentSideBarWidth < 220 ? 220 : currentSideBarWidth)
+      layoutStore.CHANGE_SIDE_BAR_WIDTH(
+        currentSideBarWidth < MIN_SIDE_BAR_WIDTH ? MIN_SIDE_BAR_WIDTH : currentSideBarWidth
+      )
     }
 
     const mouseMoveHandler = (event: MouseEvent): void => {
@@ -102,7 +115,12 @@ onMounted(() => {
 
     const mouseDownHandler = (event: MouseEvent): void => {
       startX = event.clientX
-      startWidth = +sideBarWidth.value
+      // The handle sits at the rendered edge, which the viewport cap may have
+      // pulled in from the stored preference: drag from what is on screen so
+      // the sidebar does not jump on the first mousemove.
+      startWidth = finalSideBarWidth.value
+      currentSideBarWidth = startWidth
+      isDragging = true
       document.addEventListener('mousemove', mouseMoveHandler, false)
       document.addEventListener('mouseup', mouseUpHandler, false)
     }
@@ -113,10 +131,11 @@ onMounted(() => {
 
 const handleLeftIconClick = (name: string): void => {
   if (rightColumn.value === name) {
-    // Capture the expanded width BEFORE collapsing: once rightColumn is '',
-    // finalSideBarWidth evaluates to the 45px icon strip and would overwrite
-    // the user's real width with the clamped 220px minimum (#2421).
-    const widthToPersist = finalSideBarWidth.value
+    // Capture the preferred width BEFORE collapsing: after `rightColumn` is
+    // '', `finalSideBarWidth` is the 45px icon strip and must not overwrite
+    // the stored width (#2421). The viewport cap is likewise a display rule,
+    // so it must not be persisted either.
+    const widthToPersist = +sideBarWidth.value
     layoutStore.SET_LAYOUT({ rightColumn: '' })
     layoutStore.CHANGE_SIDE_BAR_WIDTH(widthToPersist)
   } else {
@@ -124,7 +143,7 @@ const handleLeftIconClick = (name: string): void => {
     layoutStore.SET_LAYOUT({ rightColumn: name })
     sideBarViewWidth.value = +sideBarWidth.value
     if (needDispatch) {
-      layoutStore.CHANGE_SIDE_BAR_WIDTH(finalSideBarWidth.value)
+      layoutStore.CHANGE_SIDE_BAR_WIDTH(sideBarViewWidth.value)
     }
   }
 }
@@ -141,6 +160,7 @@ const handleLeftBottomClick = (name: string): void => {
   display: flex;
   flex-shrink: 0;
   flex-grow: 0;
+  box-sizing: border-box;
   width: 280px;
   height: 100vh;
   min-width: 220px;

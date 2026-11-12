@@ -16,10 +16,30 @@ interface SetLayoutOptions {
   persistSideBarPreference?: boolean
 }
 
+export const MIN_SIDE_BAR_WIDTH = 220
+export const COLLAPSED_SIDE_BAR_WIDTH = 45
+export const MIN_EDITOR_WIDTH = 320
+
 const normalizeSideBarWidth = (width: unknown): number => {
   const numericWidth = Number(width)
-  return Number.isFinite(numericWidth) ? Math.max(numericWidth, 220) : 280
+  return Number.isFinite(numericWidth) ? Math.max(numericWidth, MIN_SIDE_BAR_WIDTH) : 280
 }
+
+/**
+ * Widest the expanded sidebar may render at a given viewport width. The editor
+ * keeps MIN_EDITOR_WIDTH; the floor is the sidebar's own minimum, so a window
+ * too narrow for both cannot drive the cap below it.
+ */
+export const sideBarWidthLimit = (viewportWidth: number): number =>
+  Math.max(MIN_SIDE_BAR_WIDTH, viewportWidth - MIN_EDITOR_WIDTH)
+
+/**
+ * Fit a preferred sidebar width to the viewport. Display only: callers must not
+ * persist the result, or a narrow window would overwrite the user's preferred
+ * width and widening the window would no longer restore it.
+ */
+export const clampSideBarWidth = (width: number, viewportWidth: number): number =>
+  Math.min(normalizeSideBarWidth(width), sideBarWidthLimit(viewportWidth))
 
 interface BufferedLayout {
   rightColumn: string | undefined
@@ -51,16 +71,34 @@ export const useLayoutStore = defineStore('layout', () => {
   const showSideBar = ref(false)
   const showTabBar = ref(false)
   const sideBarWidth = ref<number>(initialSideBarWidth)
+  const viewportWidth = ref<number>(window.innerWidth)
 
-  // Actual rendered sidebar width. `sideBarWidth` is the right-column width
-  // (clamped to ≥220 by `normalizeSideBarWidth`); when `rightColumn` is empty
-  // the sidebar collapses to its 45px icon strip. Consumers that need to
-  // subtract the sidebar from viewport space must use this, not the raw ref.
+  // Actual rendered sidebar width. `sideBarWidth` is the user's preferred
+  // right-column width; the expanded sidebar is additionally capped so the
+  // editor keeps MIN_EDITOR_WIDTH in a narrow window. Consumers that subtract
+  // the sidebar from viewport space must use this, not the raw ref.
   const effectiveSideBarWidth = computed<number>(() => {
     if (!showSideBar.value) return 0
-    if (!rightColumn.value) return 45
-    return Number(sideBarWidth.value)
+    if (!rightColumn.value) return COLLAPSED_SIDE_BAR_WIDTH
+    return clampSideBarWidth(sideBarWidth.value, viewportWidth.value)
   })
+
+  // The cap is a viewport measurement, so it needs the current client width.
+  // Only this listener updates `viewportWidth`; `sideBarWidth` is written by
+  // the user's own actions, never by a resize.
+  let viewportListening = false
+  function LISTEN_FOR_VIEWPORT(): void {
+    if (viewportListening) return
+    viewportListening = true
+    viewportWidth.value = window.innerWidth
+    window.addEventListener('resize', () => {
+      viewportWidth.value = window.innerWidth
+    })
+  }
+
+  function clampSideBarWidthForViewport(width: number): number {
+    return clampSideBarWidth(width, viewportWidth.value)
+  }
 
   function SET_LAYOUT(
     layout: LayoutPartial,
@@ -181,13 +219,16 @@ export const useLayoutStore = defineStore('layout', () => {
     showSideBar,
     showTabBar,
     sideBarWidth,
+    viewportWidth,
     effectiveSideBarWidth,
+    clampSideBarWidth: clampSideBarWidthForViewport,
     SET_LAYOUT,
     CREATE_BUFFERED_STATE,
     RESTORE_BUFFERED_STATE,
     TOGGLE_LAYOUT_ENTRY,
     SET_SIDE_BAR_WIDTH,
     LISTEN_FOR_LAYOUT,
+    LISTEN_FOR_VIEWPORT,
     DISPATCH_LAYOUT_MENU_ITEMS,
     CHANGE_SIDE_BAR_WIDTH
   }
