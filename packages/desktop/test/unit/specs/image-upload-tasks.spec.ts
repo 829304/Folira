@@ -129,6 +129,41 @@ describe('image upload task state', () => {
     expect(serialized).toBe('![loading-bg](/docs/assets/hash-image%20name.png)\n')
   })
 
+  it('preserves an image title while replacing its destination', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-title') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    expect(materializePendingImageLocals(
+      'tab-a',
+      '![loading-title](data:image/png;base64,AAAA "Draft (v2)")\n'
+    )).toBe('![loading-title](https://cdn.example.com/image.png "Draft (v2)")\n')
+  })
+
+  it('ignores the same marker inside fenced and inline code', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-code') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '```md',
+      '![loading-code](data:image/png;base64,AAAA "Fence")',
+      '```',
+      '`![loading-code](data:image/png;base64,AAAA)`',
+      '![loading-code](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '```md',
+      '![loading-code](data:image/png;base64,AAAA "Fence")',
+      '```',
+      '`![loading-code](data:image/png;base64,AAAA)`',
+      '![loading-code](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
+  })
+
   it('writes the remote URL when a background upload has already succeeded', () => {
     const task = createImageUploadTask({
       ...taskInput('loading-bg'),
