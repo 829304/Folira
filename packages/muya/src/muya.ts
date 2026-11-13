@@ -741,7 +741,12 @@ export class Muya {
      */
     replaceImageByTarget(
         targetId: string,
-        { src, alt = '', title = '' }: { src: string; alt?: string; title?: string },
+        {
+            src,
+            alt = '',
+            title = '',
+            preserveTitle = false,
+        }: { src: string; alt?: string; title?: string; preserveTitle?: boolean },
     ): boolean {
         if (!targetId || !this.canMutate || !this.domNode.isConnected)
             return false;
@@ -757,7 +762,9 @@ export class Muya {
         if (!(block instanceof Format))
             return false;
 
-        block.replaceImage(getImageInfo(imageWrapper), { alt, src, title });
+        const imageInfo = getImageInfo(imageWrapper);
+        const nextTitle = preserveTitle ? imageInfo.token.attrs.title ?? '' : title;
+        block.replaceImage(imageInfo, { alt, src, title: nextTitle });
 
         return true;
     }

@@ -143,6 +143,20 @@ describe('image upload target', () => {
         expect(muya.getMarkdown()).not.toContain('loading-');
     });
 
+    it('preserves a title edited while the upload is pending', async () => {
+        const muya = bootMuya('![loading-mu-title](/tmp/pending.png "Draft (v2)")\n');
+        await waitForLoadingTargets(muya, 1);
+
+        expect(muya.replaceImageByTarget('loading-mu-title', {
+            src: 'assets/final.png',
+            alt: 'shot',
+            preserveTitle: true,
+        })).toBe(true);
+        muya.flush();
+
+        expect(muya.getMarkdown()).toContain('![shot](assets/final.png "Draft (v2)")');
+    });
+
     it('returns false after the host finalizes the image with its final alt', async () => {
         const upload = deferred<string>();
         const muya = bootMuya('start\n', { imageAction: () => upload.promise });
