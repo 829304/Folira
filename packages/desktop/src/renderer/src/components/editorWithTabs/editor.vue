@@ -914,7 +914,10 @@ const applyImageTaskSource = (task: ImageUploadTask, src: string, alt: string): 
   return !!editor.value.replaceImageByTarget(task.targetId, {
     src,
     alt,
-    title: task.title
+    title: task.title,
+    // A title can be edited while the upload is in flight; finishing the
+    // upload must not overwrite it with the value captured at paste time.
+    preserveTitle: true
   })
 }
 
