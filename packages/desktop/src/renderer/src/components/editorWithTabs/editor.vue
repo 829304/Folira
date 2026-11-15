@@ -130,7 +130,12 @@ import {
   type UploadImagePreferences
 } from '@/util/fileSystem'
 import { resolveFallbackImageFolder, uploadPreferencesSnapshot } from '@/util/imageUpload'
-import { allowImageFile, setImageAccessRoots } from '@/tauri-bridge/image-access'
+import {
+  allowImageFile,
+  allowLocalImageCopy,
+  setImageAccessRoots,
+  syncImageAccessPreferences
+} from '@/tauri-bridge/image-access'
 import {
   beginImageUploadRetry,
   cancelImageUploadTasksForTab,
@@ -328,6 +333,13 @@ const refreshImageAccess = async (): Promise<void> => {
 }
 watch(imageAccessRoots, () => {
   refreshImageAccess().catch(() => undefined)
+}, { immediate: true })
+watch(imageFolderPath, () => {
+  syncImageAccessPreferences().catch(() => undefined)
+  // Preference writes are debounced; re-read after persistence has landed.
+  setTimeout(() => {
+    syncImageAccessPreferences().catch(() => undefined)
+  }, 350)
 }, { immediate: true })
 const isShowClose = ref(false)
 const dialogTableVisible = ref(false)
@@ -1119,6 +1131,9 @@ const startTargetedImageUpload = async (options: {
     // uses, so the first request cannot fail only because it was relative.
     localImage = localSrc
     localMarkdownSrc = relativeImageSrc(localSrc, options.docPathname, options.projectRoot)
+    // The attachment directory may be created by this very copy (first paste
+    // into an untitled document); authorize the file before preview/upload.
+    await allowLocalImageCopy(localSrc)
   } catch {
     // Keep the original path/data URL visible; the upload can still use it,
     // and a failure notification still offers a retry.
@@ -1221,11 +1236,14 @@ const imageAction = async (
 ): Promise<string> => {
   // TODO(Refactor): Refactor this method.
   if (!currentFile.value) return ''
-  // Typing/picking/clipboard paths reach imageAction without passing through
-  // the file picker hook; treat an absolute path there as an explicit choice.
+  // Capture the originating document before any await. The file picker and
+  // permission bridge can yield, and a tab switch in that window must not turn
+  // the result into an insertion in the new document.
+  const originFile = currentFile.value
+  const originTabId = originFile.id
+  const { filename, pathname: currentPathname } = originFile
   if (typeof image === 'string' && window.path.isAbsolute(image)) await allowImageFile(image)
-  const originTabId = currentFile.value.id
-  const { filename, pathname: currentPathname } = currentFile.value
+  if (currentFile.value?.id !== originTabId) return typeof image === 'string' ? image : ''
 
   // Figure out the current working directory.
   // Save an image relative to the file, otherwise use the project root when available.
@@ -1354,6 +1372,10 @@ const imageAction = async (
     }
   }
 
+  if (destImagePath && window.path.isAbsolute(destImagePath)) {
+    await allowLocalImageCopy(destImagePath)
+  }
+
   if (id && sourceCode.value) {
     bus.emit('image-action', {
       id,
@@ -1376,8 +1398,14 @@ const muyaImageAction = (state: {
 }): Promise<string> =>
   imageAction(state.src, null, state.alt ?? '', state.targetId ?? null, state.title ?? '')
 
-const imagePathPicker = () => {
-  return editorStore.ASK_FOR_IMAGE_PATH()
+const imagePathPicker = async (): Promise<string> => {
+  const originTabId = currentFile.value?.id
+  const originEditor = editor.value
+  const selected = await editorStore.ASK_FOR_IMAGE_PATH() as unknown as string
+  // The dialog is modal but the tab underneath can still change through the
+  // native menu; never apply its result to a different document.
+  if (currentFile.value?.id !== originTabId || editor.value !== originEditor) return ''
+  return selected
 }
 
 // Tauri reports OS drop paths on the window, not the DOM drop event. The
@@ -1387,6 +1415,8 @@ const handleDroppedImage = async (event: Event): Promise<void> => {
   const detail = (event as CustomEvent<unknown>).detail
   const value = typeof detail === 'string' ? { path: detail } : detail
   const path = (value as { path?: unknown } | null | undefined)?.path
+  const originTabId = currentFile.value?.id
+  const originEditor = editor.value
   if (typeof path !== 'string' || !path || sourceCode.value || !editor.value) return
 
   // `editorRef` points at the element Muya replaced during construction, so
@@ -1408,6 +1438,9 @@ const handleDroppedImage = async (event: Event): Promise<void> => {
 
   try {
     await allowImageFile(path)
+    // Authorization is async; the user may have switched tabs while it was in
+    // flight. Re-check the exact document and engine before touching a cursor.
+    if (currentFile.value?.id !== originTabId || editor.value !== originEditor) return
     editor.value.focus()
     await editor.value.pasteImage(path)
   } catch (error) {

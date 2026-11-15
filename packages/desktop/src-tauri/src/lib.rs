@@ -101,10 +101,15 @@ pub fn run() {
                 &data.window_state(),
             );
 
+            let image_root = data.dir.join("images");
             app.manage(commands::image_access::ImageAccess::default());
             window::create(&handle, &data)?;
             startup::trace("window created");
             app.manage(data);
+            // The untitled-document attachment folder may not exist yet; the
+            // root is still recorded so the first created copy can be allowed.
+            app.state::<commands::image_access::ImageAccess>()
+                .record_root(&image_root);
 
             let menu = menu::build_menu(app.handle())?;
             app.set_menu(menu)?;
@@ -191,8 +196,9 @@ pub fn run() {
             commands::paths::is_image,
             commands::paths::is_same_path,
             // Preview/upload authorization for local images
-            commands::image_access::image_access_set_roots,
-            commands::image_access::image_access_allow_file,
+            commands::image_access::image_access_sync_preferences,
+            commands::image_access::image_access_allow_local_copy,
+            commands::image_access::pick_image_path,
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,

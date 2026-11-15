@@ -20,6 +20,7 @@ use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
 use serde::Serialize;
 use std::fs;
 use std::path::Path;
+use tauri::{AppHandle, Manager};
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -231,10 +232,14 @@ pub fn load_markdown(
 
 #[tauri::command]
 pub fn read_markdown_file(
+    app: AppHandle,
     path: String,
     preferred_eol: Option<String>,
     auto_normalize_line_endings: Option<bool>,
 ) -> Result<MarkdownDocument, String> {
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        access.record_open_files(std::slice::from_ref(&path));
+    }
     load_markdown(
         &path,
         preferred_eol.as_deref().unwrap_or("lf"),

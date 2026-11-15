@@ -6,7 +6,7 @@
 // goes through the invoke routing table in ./index.ts.
 
 import { invoke } from '@tauri-apps/api/core'
-import { ask, open as showOpenDialog, save as showSaveDialog } from '@tauri-apps/plugin-dialog'
+import { ask, save as showSaveDialog } from '@tauri-apps/plugin-dialog'
 import pathe from 'pathe'
 
 import { t } from '@/i18n'
@@ -18,7 +18,6 @@ import type { DispatchLocal } from './save'
 // Mirrors `common/filesystem/paths`, which cannot be imported here: that module
 // pulls in Node's `fs`, and this bundle runs in a WebView. The bridge inlines
 // its markdown list for the same reason.
-const IMAGE_EXTENSIONS = ['jpeg', 'jpg', 'png', 'gif', 'svg', 'webp'] as const
 
 interface RenamePayload {
   id: string
@@ -104,10 +103,10 @@ export const moveOpenFileTo = async(
 
 /** Pick an image to insert. Resolves to '' when the dialog is dismissed. */
 export const askForImagePath = async(): Promise<string> => {
-  const selected = await showOpenDialog({
-    filters: [{ name: t('dialog.imageFilesFilter'), extensions: [...IMAGE_EXTENSIONS] }]
-  })
-  if (typeof selected === 'string') {
+  // The native dialog authorizes the selected file in Rust; the renderer only
+  // updates its local preview allowlist.
+  const selected = await invoke<string | null>('pick_image_path')
+  if (typeof selected === 'string' && selected) {
     await allowImageFile(selected)
     return selected
   }

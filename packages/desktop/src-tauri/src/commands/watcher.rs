@@ -16,7 +16,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
 use serde_json::json;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use super::glob::{self, Exclusion};
 use super::project::is_skipped_dir;
@@ -203,6 +203,9 @@ pub fn watch_project(
     if !root.is_dir() {
         return Err(format!("Not a directory: {path}"));
     }
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        access.record_project(&path);
+    }
 
     *tree_exclusions().lock().map_err(|e| e.to_string())? = glob::compile(&exclusions);
 
@@ -248,6 +251,9 @@ pub fn unwatch_project() {
 /// more state than the saving is worth.
 #[tauri::command]
 pub fn watch_open_files(app: AppHandle, paths: Vec<String>) -> Result<(), String> {
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        access.record_open_files(&paths);
+    }
     if paths.is_empty() {
         if let Ok(mut active) = open_file_watcher().lock() {
             *active = None;

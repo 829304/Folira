@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
 use tauri::http::{header, Response, StatusCode};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 
 use super::paths::is_image_path;
 
@@ -28,26 +28,46 @@ pub struct ImageAccess {
 }
 
 impl ImageAccess {
-    pub fn set_roots(&self, roots: Vec<String>) -> Result<(), String> {
-        let mut next = Vec::new();
-        for root in roots {
-            let Ok(canonical) = std::fs::canonicalize(root.trim()) else {
-                continue;
-            };
-            if canonical.is_dir() {
-                next.push(canonical);
+    fn push_root(&self, root: &Path) {
+        let Ok(canonical) = std::fs::canonicalize(root) else {
+            return;
+        };
+        if !canonical.is_dir() {
+            return;
+        }
+        if let Ok(mut state) = self.state.write() {
+            if !state.roots.contains(&canonical) {
+                state.roots.push(canonical);
             }
         }
-        let mut state = self.state.write().map_err(|_| "image access lock poisoned")?;
-        state.roots = next;
-        Ok(())
     }
 
-    pub fn allow_file(&self, path: &str) -> Result<(), String> {
-        let canonical = std::fs::canonicalize(path.trim())
+    /// Record the directory behind a document the editor actually opened.
+    pub fn record_open_files(&self, files: &[String]) {
+        for file in files {
+            let Ok(canonical) = std::fs::canonicalize(file) else {
+                continue;
+            };
+            if let Some(parent) = canonical.parent() {
+                self.push_root(parent);
+            }
+        }
+    }
+
+    /// Record a project root the sidebar natively scanned and watched.
+    pub fn record_project(&self, root: &str) {
+        self.push_root(Path::new(root));
+    }
+
+    pub fn record_root(&self, root: &Path) {
+        self.push_root(root);
+    }
+
+    pub fn allow_file(&self, path: &Path) -> Result<(), String> {
+        let canonical = std::fs::canonicalize(path)
             .map_err(|error| format!("cannot resolve selected image: {error}"))?;
         if !canonical.is_file() {
-            return Err(format!("selected image is not a file: {path}"));
+            return Err(format!("selected image is not a file: {}", path.display()));
         }
         let mut state = self.state.write().map_err(|_| "image access lock poisoned")?;
         state.files.insert(canonical);
@@ -104,20 +124,82 @@ fn path_is_under(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
+/// Read the configured image folder from the app's own preferences file.
+///
+/// The renderer cannot nominate a directory here; it can only ask Rust to
+/// re-read the setting the user already persisted.
 #[tauri::command]
-pub fn image_access_set_roots(
-    access: State<'_, ImageAccess>,
-    roots: Vec<String>,
-) -> Result<(), String> {
-    access.set_roots(roots)
+pub fn image_access_sync_preferences(app: AppHandle) -> Result<(), String> {
+    let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
+        return Ok(());
+    };
+    let Ok(contents) = std::fs::read_to_string(data.preferences()) else {
+        return Ok(());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Ok(());
+    };
+    let Some(folder) = value.get("imageFolderPath").and_then(|value| value.as_str()) else {
+        return Ok(());
+    };
+    let prefix = folder.split("${filename}").next().unwrap_or(folder);
+    let candidate = if folder.contains("${filename}") {
+        // `/pictures/${filename}` authorizes the configured parent folder, not
+        // the whole placeholder expression.
+        Path::new(prefix)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from(prefix))
+    } else {
+        PathBuf::from(folder)
+    };
+    if candidate.is_absolute() {
+        app.state::<ImageAccess>().record_root(&candidate);
+    }
+    Ok(())
 }
 
+/// Authorize a file the native dialog actually returned.
 #[tauri::command]
-pub fn image_access_allow_file(
-    access: State<'_, ImageAccess>,
+pub async fn pick_image_path(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let file = app
+        .dialog()
+        .file()
+        .add_filter(
+            "Images",
+            &["png", "jpg", "jpeg", "gif", "svg", "webp", "bmp", "ico"],
+        )
+        .blocking_pick_file()?;
+    let path = file.into_path().ok()?;
+    let access = app.state::<ImageAccess>();
+    access.allow_file(&path).ok()?;
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// The app creates attachment copies itself; this only accepts an image that
+/// lives under the app data root or an already authorized directory.
+#[tauri::command]
+pub fn image_access_allow_local_copy(
+    app: AppHandle,
     path: String,
 ) -> Result<(), String> {
-    access.allow_file(&path)
+    let canonical = std::fs::canonicalize(&path)
+        .map_err(|error| format!("cannot resolve local image copy: {error}"))?;
+    if !is_image_path(&canonical) {
+        return Err("local attachment is not an image file".to_string());
+    }
+    let data = app.try_state::<crate::paths::DataRoot>();
+    let under_data = data
+        .and_then(|data| std::fs::canonicalize(&data.dir).ok())
+        .is_some_and(|root| path_is_under(&canonical, &root));
+    if !under_data && !app.state::<ImageAccess>().allows(&canonical) {
+        return Err("local attachment is outside the app data root".to_string());
+    }
+    app.state::<ImageAccess>()
+        .allow_file(Path::new(&canonical))?;
+    Ok(())
 }
 
 /// Serve one preview request. `convertFileSrc(path, 'foliraimg')` puts the
@@ -203,13 +285,27 @@ mod tests {
         fs::write(&outside, [2u8]).unwrap();
 
         let access = ImageAccess::default();
-        access
-            .set_roots(vec![dir.join("assets").to_string_lossy().into_owned()])
-            .unwrap();
+        access.record_root(&dir.join("assets"));
         assert!(access.allows(&inside));
         assert!(!access.allows(&outside));
         assert!(access.allowed_upload_path(&inside).is_some());
         assert!(access.allowed_upload_path(&outside).is_none());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_document_directories_are_trusted() {
+        let dir = scratch("open-files");
+        let document = dir.join("docs").join("note.md");
+        let image = dir.join("docs").join("assets").join("image.png");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&document, b"# note").unwrap();
+        fs::write(&image, [1u8]).unwrap();
+
+        let access = ImageAccess::default();
+        access.record_open_files(&[document.to_string_lossy().into_owned()]);
+        assert!(access.allows(&image));
+        assert!(access.allowed_upload_path(&image).is_some());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -220,7 +316,7 @@ mod tests {
         fs::write(&image, [1u8, 2, 3]).unwrap();
         let access = ImageAccess::default();
         assert!(!access.allows(&image));
-        access.allow_file(&image.to_string_lossy()).unwrap();
+        access.allow_file(&image).unwrap();
         assert!(access.allows(&image));
         let _ = fs::remove_dir_all(dir);
     }
@@ -231,9 +327,7 @@ mod tests {
         let text = dir.join("note.txt");
         fs::write(&text, b"not an image").unwrap();
         let access = ImageAccess::default();
-        access
-            .set_roots(vec![dir.to_string_lossy().into_owned()])
-            .unwrap();
+        access.record_root(&dir);
         assert!(access.allows(&text));
         assert!(access.allowed_upload_path(&text).is_none());
         let _ = fs::remove_dir_all(dir);

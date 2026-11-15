@@ -9,6 +9,7 @@ import {
   endImageUploadRetry,
   imageUploadTasksForTab,
   materializePendingImageLocals,
+  materializePendingImageLocalsForSave,
   releaseDetachedImageUploadTasks,
   settleImageUploadTask
 } from '@/services/imageUploadTasks'
@@ -20,6 +21,7 @@ import {
 } from '@/util/imageUpload'
 
 const preferences: UploadImagePreferences = { currentUploader: 'picgo', cliScript: '' }
+const saveAsCopy = vi.fn(async(_src: string, _dest: string) => undefined)
 
 const taskInput = (targetId: string, tabId = 'tab-a') => ({
   taskId: targetId,
@@ -41,16 +43,31 @@ beforeEach(() => {
       join: (...parts: string[]) => string
       dirname: (path: string) => string
       basename: (path: string) => string
+      resolve: (...parts: string[]) => string
+      isAbsolute: (path: string) => boolean
     }
     electron?: { paths?: { userData?: string } }
+    fileUtils?: {
+      ensureDir: (path: string) => Promise<void>
+      pathExists: (path: string) => Promise<boolean>
+      copy: (src: string, dest: string) => Promise<void>
+    }
   }
   w.path = {
     sep: '/',
     join: (...parts: string[]) => parts.filter(Boolean).join('/'),
     dirname: (path: string) => path.split('/').slice(0, -1).join('/') || '/',
-    basename: (path: string) => path.split('/').pop() || path
+    basename: (path: string) => path.split('/').pop() || path,
+    resolve: (...parts: string[]) => parts.filter(Boolean).join('/'),
+    isAbsolute: (path: string) => path.startsWith('/') || /^[A-Za-z]:\//.test(path)
   }
   w.electron = { paths: { userData: 'C:/Users/me/AppData/Folira' } }
+  saveAsCopy.mockClear()
+  w.fileUtils = {
+    ensureDir: async() => undefined,
+    pathExists: async() => false,
+    copy: saveAsCopy
+  }
 })
 
 afterEach(() => {
@@ -215,6 +232,67 @@ describe('image upload task state', () => {
       '![](https://cdn.example.com/image.png "Real")',
       ''
     ].join('\n'))
+  })
+
+  it('does not replace a marker inside a fenced block inside a list', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-list'), alt: '正文图' })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '- item',
+      '  ```md',
+      '  ![loading-list](data:image/png;base64,AAAA)',
+      '  ```',
+      '![loading-list](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '- item',
+      '  ```md',
+      '  ![loading-list](data:image/png;base64,AAAA)',
+      '  ```',
+      '![正文图](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
+  })
+
+  it('copies a pending attachment when Save-As changes directories', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-save-as'),
+      localSrc: '/old/docs/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      docPathname: '/old/docs/note.md'
+    })
+    task.status = 'uploading'
+
+    const result = await materializePendingImageLocalsForSave(
+      'tab-a',
+      '![loading-save-as](data:image/png;base64,AAAA)\n',
+      '/new/docs/note.md'
+    )
+
+    expect(result).toBe('![](assets/image.png)\n')
+    expect(saveAsCopy).toHaveBeenCalledWith(
+      '/old/docs/assets/image.png',
+      '/new/docs/assets/image.png'
+    )
+  })
+
+  it('ignores a backslash-escaped image and replaces the real one', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-escaped') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    expect(materializePendingImageLocals(
+      'tab-a',
+      '\\![loading-escaped](data:image/png;base64,AAAA)\n' +
+        '![loading-escaped](data:image/png;base64,AAAA "Real")\n'
+    )).toBe(
+      '\\![loading-escaped](data:image/png;base64,AAAA)\n' +
+        '![](https://cdn.example.com/image.png "Real")\n'
+    )
   })
 
   it('writes the remote URL when a background upload has already succeeded', () => {

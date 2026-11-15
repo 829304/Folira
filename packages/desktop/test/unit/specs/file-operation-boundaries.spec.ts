@@ -116,15 +116,21 @@ describe('rename and move preserve tab and watch identity', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  it('image selection returns the original Unicode path', async() => {
+  it('image selection returns the original Unicode path from the native picker', async() => {
     const files = await load()
-    open.mockResolvedValue('/图片/截图 1.png')
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === 'pick_image_path' ? '/图片/截图 1.png' : false)
+    )
     await expect(files.askForImagePath()).resolves.toBe('/图片/截图 1.png')
-    expect(open).toHaveBeenCalledWith({ filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'svg', 'webp']) })] })
+    expect(invoke).toHaveBeenCalledWith('pick_image_path')
+    expect(open).not.toHaveBeenCalled()
   })
 
   it('cancelled image selection produces no image URL', async() => {
     const files = await load()
+    invoke.mockImplementation((command: string) =>
+      Promise.resolve(command === 'pick_image_path' ? null : false)
+    )
     await expect(files.askForImagePath()).resolves.toBe('')
   })
 })

@@ -34,27 +34,36 @@ export const isImagePathAllowed = (path: string): boolean => {
 export const imagePreviewSrc = (path: string): string | null =>
   isImagePathAllowed(path) ? convertFileSrc(path, 'foliraimg') : null
 
-export const setImageAccessRoots = async(paths: string[]): Promise<void> => {
+export const setImageAccessRoots = (paths: string[]): void => {
   roots.clear()
   for (const path of paths) {
     if (path) roots.add(normalizePath(path))
   }
+}
+
+/** Update the renderer's local preview allowlist for an explicit selection. */
+export const allowImageFile = async(path: string): Promise<void> => {
+  if (path) files.add(normalizePath(path))
+}
+
+/** Re-read the configured image folder inside Rust after it changes. */
+export const syncImageAccessPreferences = async(): Promise<void> => {
   if (!('__TAURI_INTERNALS__' in window)) return
   try {
-    await invoke('image_access_set_roots', { roots: paths.filter(Boolean) })
+    await invoke('image_access_sync_preferences')
   } catch (error) {
-    console.warn('[tauri-bridge] cannot update image access roots:', error)
+    console.warn('[tauri-bridge] cannot sync the image folder:', error)
   }
 }
 
-/** Allow one image the user explicitly picked or dropped. */
-export const allowImageFile = async(path: string): Promise<void> => {
+/** Authorize an app-created attachment (new userData/images folder included). */
+export const allowLocalImageCopy = async(path: string): Promise<void> => {
   if (!path) return
   files.add(normalizePath(path))
   if (!('__TAURI_INTERNALS__' in window)) return
   try {
-    await invoke('image_access_allow_file', { path })
+    await invoke('image_access_allow_local_copy', { path })
   } catch (error) {
-    console.warn('[tauri-bridge] cannot allow the selected image:', error)
+    console.warn('[tauri-bridge] cannot authorize the local image copy:', error)
   }
 }
