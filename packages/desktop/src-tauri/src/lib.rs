@@ -63,6 +63,11 @@ pub fn run() {
                 })
                 .build(),
         )
+        // Preview files are served through a validating custom protocol rather
+        // than the asset protocol, whose scope would have to cover the disk.
+        .register_uri_scheme_protocol("foliraimg", |ctx, request| {
+            commands::image_access::handle_image_request(ctx.app_handle(), request)
+        })
         .setup(|app| {
             // Resolve where this install keeps its data before anything writes
             // a file: portable installs use `<exe>/data`, and the log itself
@@ -96,6 +101,7 @@ pub fn run() {
                 &data.window_state(),
             );
 
+            app.manage(commands::image_access::ImageAccess::default());
             window::create(&handle, &data)?;
             startup::trace("window created");
             app.manage(data);
@@ -184,6 +190,9 @@ pub fn run() {
             // paths::*
             commands::paths::is_image,
             commands::paths::is_same_path,
+            // Preview/upload authorization for local images
+            commands::image_access::image_access_set_roots,
+            commands::image_access::image_access_allow_file,
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,

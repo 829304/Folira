@@ -24,7 +24,7 @@ import { attachReadingEvents, prepareReadingLinks } from './editor/readOnly';
 import EventCenter from './event/index';
 import I18n from './i18n/index';
 
-import { findContentDOM } from './selection/dom';
+import { findContentDOM, getOffsetOfParagraph } from './selection/dom';
 import {
     injectSentinels,
     injectStateSentinels,
@@ -724,6 +724,47 @@ export class Muya {
         if (!this.canMutate)
             return Promise.resolve();
         return this.editor.clipboard.pasteImage(src);
+    }
+
+    /**
+     * Put the caret at a viewport point before inserting content.
+     *
+     * OS drag-and-drop reports a window coordinate, not a DOM selection; using
+     * the last cursor would insert a dropped image in a different paragraph.
+     * Returns false when the point is outside editable content.
+     */
+    setCursorByPoint(clientX: number, clientY: number): boolean {
+        const doc = this.domNode.ownerDocument;
+        const caretDocument = doc as Document & {
+            caretRangeFromPoint?: (x: number, y: number) => Range | null;
+            caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+        };
+        let node: Node | null = null;
+        let offset = 0;
+        const range = caretDocument.caretRangeFromPoint?.(clientX, clientY);
+        if (range) {
+            node = range.startContainer;
+            offset = range.startOffset;
+        }
+        else {
+            const position = caretDocument.caretPositionFromPoint?.(clientX, clientY);
+            if (position) {
+                node = position.offsetNode;
+                offset = position.offset;
+            }
+        }
+        if (!node)
+            return false;
+
+        const contentDOM = findContentDOM(node);
+        if (!contentDOM || !this.domNode.contains(contentDOM))
+            return false;
+        const block = getBlock(contentDOM);
+        if (!block?.isContent())
+            return false;
+        const within = getOffsetOfParagraph(node, contentDOM) + offset;
+        block.setCursor(Math.min(within, block.text.length), Math.min(within, block.text.length), true);
+        return true;
     }
 
     /**

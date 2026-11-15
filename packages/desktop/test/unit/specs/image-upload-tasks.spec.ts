@@ -126,7 +126,7 @@ describe('image upload task state', () => {
       '![loading-bg](data:image/png;base64,AAAA)\n'
     )
 
-    expect(serialized).toBe('![loading-bg](/docs/assets/hash-image%20name.png)\n')
+    expect(serialized).toBe('![](/docs/assets/hash-image%20name.png)\n')
   })
 
   it('preserves an image title while replacing its destination', () => {
@@ -137,7 +137,60 @@ describe('image upload task state', () => {
     expect(materializePendingImageLocals(
       'tab-a',
       '![loading-title](data:image/png;base64,AAAA "Draft (v2)")\n'
-    )).toBe('![loading-title](https://cdn.example.com/image.png "Draft (v2)")\n')
+    )).toBe('![](https://cdn.example.com/image.png "Draft (v2)")\n')
+  })
+
+  it('restores the original alt instead of the internal target marker', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-alt'),
+      alt: '架构图'
+    })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    expect(materializePendingImageLocals(
+      'tab-a',
+      '![loading-alt](data:image/png;base64,AAAA "Draft (v2)")\n'
+    )).toBe('![架构图](https://cdn.example.com/image.png "Draft (v2)")\n')
+  })
+
+  it('writes a project-relative attachment path when the task has one', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-relative'),
+      localSrc: '/project/docs/assets/hash.png',
+      localMarkdownSrc: 'assets/hash.png'
+    })
+    task.status = 'uploading'
+
+    expect(materializePendingImageLocals(
+      'tab-a',
+      '![loading-relative](data:image/png;base64,AAAA)\n'
+    )).toBe('![](assets/hash.png)\n')
+  })
+
+  it('does not replace a marker inside a fenced block in a blockquote', () => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-quote'),
+      alt: '正文图'
+    })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '> ```html',
+      '> ![loading-quote](data:image/png;base64,AAAA)',
+      '> ```',
+      '![loading-quote](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '> ```html',
+      '> ![loading-quote](data:image/png;base64,AAAA)',
+      '> ```',
+      '![正文图](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
   })
 
   it('ignores the same marker inside fenced and inline code', () => {
@@ -159,7 +212,7 @@ describe('image upload task state', () => {
       '![loading-code](data:image/png;base64,AAAA "Fence")',
       '```',
       '`![loading-code](data:image/png;base64,AAAA)`',
-      '![loading-code](https://cdn.example.com/image.png "Real")',
+      '![](https://cdn.example.com/image.png "Real")',
       ''
     ].join('\n'))
   })
@@ -173,7 +226,7 @@ describe('image upload task state', () => {
     task.finalSrc = 'https://cdn.example.com/image.png'
 
     expect(materializePendingImageLocals('tab-a', '![loading-bg](data:image/png;base64,AAAA)\n'))
-      .toBe('![loading-bg](https://cdn.example.com/image.png)\n')
+      .toBe('![](https://cdn.example.com/image.png)\n')
   })
 
   it('writes the local path when a background task was dismissed locally', () => {
@@ -184,7 +237,7 @@ describe('image upload task state', () => {
     task.status = 'ready-local'
 
     expect(materializePendingImageLocals('tab-a', '![loading-bg](data:image/png;base64,AAAA)\n'))
-      .toBe('![loading-bg](/docs/assets/hash-image.png)\n')
+      .toBe('![](/docs/assets/hash-image.png)\n')
   })
 
   it('cancels every task for a closed tab', async() => {

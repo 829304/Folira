@@ -129,6 +129,18 @@ pub async fn picgo_upload(
     // by its destructor afterwards — including on the error paths below.
     let temp_parent = temp_dir_for_app(&app);
     let source = resolve_source_in(&request, temp_parent.as_deref())?;
+    if source._temp.is_none() {
+        let access = app.state::<super::image_access::ImageAccess>();
+        if !access.allows_upload_path(Path::new(&source.path)) {
+            return Err(PicgoUploadError::new(
+                "rejected",
+                format!(
+                    "image path is outside the opened document, project, configured image folder or explicit selection: {}",
+                    source.path
+                ),
+            ));
+        }
+    }
     let client = client()?;
     upload_path(&client, &base_url(), &source.path).await
 }

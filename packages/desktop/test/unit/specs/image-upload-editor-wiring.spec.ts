@@ -27,6 +27,38 @@ describe('image upload editor wiring', () => {
     expect(editor).toContain('editor.value.pasteImage(path)')
   })
 
+  it('places a dropped image at the drop point and only inside the editor', () => {
+    const editor = read('components/editorWithTabs/editor.vue')
+    const bridge = read('tauri-bridge/index.ts')
+    const windowEvents = read('tauri-bridge/window-events.ts')
+
+    expect(windowEvents).toContain('position')
+    expect(bridge).toContain('detail: { path, position }')
+    expect(editor).toContain('elementFromPoint')
+    expect(editor).toContain('setCursorByPoint')
+    expect(editor).toContain('allowImageFile(path)')
+  })
+
+  it('uploads the resolved local copy on the first request', () => {
+    const editor = read('components/editorWithTabs/editor.vue')
+    const uploadStart = editor.indexOf('const startTargetedImageUpload')
+    const uploadEnd = editor.indexOf('const flushImageTasksForTab')
+    const uploadSource = editor.slice(uploadStart, uploadEnd)
+
+    expect(uploadSource).toContain('localImage = localSrc')
+    expect(uploadSource).toContain('localMarkdownSrc')
+  })
+
+  it('authorizes local preview roots through the bridge', () => {
+    const editor = read('components/editorWithTabs/editor.vue')
+    const imageAccess = read('tauri-bridge/image-access.ts')
+    const conf = readFileSync(resolve(renderer, '../../../src-tauri/tauri.conf.json'), 'utf-8')
+
+    expect(editor).toContain('setImageAccessRoots')
+    expect(imageAccess).toContain("convertFileSrc(path, 'foliraimg')")
+    expect(conf).not.toContain('assetProtocol')
+  })
+
   it('keeps retry notifications per image target and labels the action', () => {
     const editor = read('components/editorWithTabs/editor.vue')
     const notifications = read('components/editorWithTabs/notifications.vue')

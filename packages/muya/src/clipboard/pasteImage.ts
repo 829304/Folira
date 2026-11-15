@@ -34,12 +34,13 @@ function replacePlaceholderImage(
     anchorBlock: Content,
     placeholderText: string,
     src: string,
+    alt = '',
 ): void {
     const index = anchorBlock.text.indexOf(placeholderText);
     if (index === -1)
         return;
 
-    const imageText = imageToMarkdown({ src });
+    const imageText = imageToMarkdown({ alt, src });
 
     anchorBlock.text
         = anchorBlock.text.substring(0, index)
@@ -188,11 +189,12 @@ export async function replaceImageAt(
     block: Format,
     range: { start: number; end: number },
     src: string,
+    alt = '',
 ): Promise<void> {
     const { imageAction } = clipboard.muya.options;
 
     if (!imageAction) {
-        spliceImageText(block, range, src);
+        spliceImageText(block, range, src, alt);
         reselectImageAt(clipboard, block, range.start);
 
         return;
@@ -202,7 +204,7 @@ export async function replaceImageAt(
     const placeholderText = spliceImageText(block, range, src, id);
 
     let finalSrc = src;
-    const resolved = await imageAction({ src, alt: '', title: '', targetId: id });
+    const resolved = await imageAction({ src, alt, title: '', targetId: id });
     if (clipboard.muya.isReadOnly)
         return;
     if (resolved)
@@ -211,13 +213,13 @@ export async function replaceImageAt(
     // The target survives a document rebuild and is the same id the desktop
     // host used for its upload task. Try it before the captured block: after a
     // tab switch that block is detached, while the target is in the new DOM.
-    if (clipboard.muya.replaceImageByTarget(id, { src: finalSrc })) {
+    if (clipboard.muya.replaceImageByTarget(id, { src: finalSrc, alt })) {
         if (clipboard.muya.isBlockInDocument(block))
             reselectImageAt(clipboard, block, range.start);
         return;
     }
     if (!clipboard.muya.isBlockInDocument(block))
         return;
-    replacePlaceholderImage(block, placeholderText, finalSrc);
+    replacePlaceholderImage(block, placeholderText, finalSrc, alt);
     reselectImageAt(clipboard, block, range.start);
 }

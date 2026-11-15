@@ -90,7 +90,7 @@ describe('paste — replace a selected inline image (muyajs parity)', () => {
         await muya.editor.clipboard.pasteHandler(pasteEvent(), '', '');
         await new Promise(r => setTimeout(r, 40));
 
-        expect(muya.getMarkdown()).toBe('![](/tmp/new.png)\n');
+        expect(muya.getMarkdown()).toBe('![old](/tmp/new.png)\n');
     });
 
     it('replaces by the token range even when the DOM selection clamps to one position', async () => {
@@ -122,7 +122,7 @@ describe('paste — replace a selected inline image (muyajs parity)', () => {
         await muya.editor.clipboard.pasteHandler(pasteEvent(), '', '');
         await new Promise(r => setTimeout(r, 40));
 
-        expect(muya.getMarkdown()).toBe('![](/tmp/new.png)\n');
+        expect(muya.getMarkdown()).toBe('![old](/tmp/new.png)\n');
     });
 
     it('keeps the upload target when the document is rebuilt before the action resolves', async () => {
@@ -148,7 +148,7 @@ describe('paste — replace a selected inline image (muyajs parity)', () => {
         await pending;
         await new Promise(r => setTimeout(r, 40));
 
-        expect(muya.getMarkdown()).toBe('![](/tmp/remote.png)\n');
+        expect(muya.getMarkdown()).toBe('![old](/tmp/remote.png)\n');
     });
 
     it('leaves the replaced image selected so the toolbar / resize bar follow it', async () => {

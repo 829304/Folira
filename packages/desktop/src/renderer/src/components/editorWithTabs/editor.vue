@@ -130,6 +130,7 @@ import {
   type UploadImagePreferences
 } from '@/util/fileSystem'
 import { resolveFallbackImageFolder, uploadPreferencesSnapshot } from '@/util/imageUpload'
+import { allowImageFile, setImageAccessRoots } from '@/tauri-bridge/image-access'
 import {
   beginImageUploadRetry,
   cancelImageUploadTasksForTab,
@@ -298,6 +299,33 @@ const resolveEditorFont = (family: string): string =>
 const resolveCodeFont = (family: string): string => `${family}, ${DEFAULT_CODE_FONT_FAMILY}`
 const selectionChange = ref<unknown>(null)
 const editor = ref<MuyaInstance>(null)
+const imageAccessRoots = computed(() => {
+  const roots: string[] = []
+  for (const tab of tabs.value) {
+    const documentPath = tab.pathname
+    if (documentPath && window.path.isAbsolute(documentPath)) {
+      roots.push(window.path.dirname(documentPath))
+    }
+  }
+  const projectPath = (projectTree.value as { pathname?: string } | null | undefined)?.pathname
+  if (projectPath && window.path.isAbsolute(projectPath)) roots.push(projectPath)
+  // A `${filename}` placeholder is resolved per document inside imageAction;
+  // the raw template is not a directory.
+  const folder = imageFolderPath.value
+  if (folder && !folder.includes('${') && window.path.isAbsolute(folder)) roots.push(folder)
+  const userData = window.electron.paths?.userData
+  if (userData) roots.push(window.path.join(userData, 'images'))
+  return [...new Set(roots)]
+})
+const refreshImageAccess = async (): Promise<void> => {
+  await setImageAccessRoots(imageAccessRoots.value)
+  // Roots are installed after the first image requests can race them; repaint
+  // so the custom protocol sees the new allowlist.
+  editor.value?.invalidateImageCache()
+}
+watch(imageAccessRoots, () => {
+  refreshImageAccess().catch(() => undefined)
+}, { immediate: true })
 const isShowClose = ref(false)
 const dialogTableVisible = ref(false)
 const imageViewerVisible = ref<boolean | null>(null)
@@ -1049,6 +1077,20 @@ const retryImageUpload = async (task: ImageUploadTask): Promise<void> => {
   }
 }
 
+const relativeImageSrc = (
+  absolutePath: string,
+  docPathname: string,
+  projectRoot: string | null
+): string => {
+  if (!absolutePath || !docPathname) return absolutePath
+  const documentDir = window.path.dirname(docPathname)
+  const isProjectFile = !!projectRoot &&
+    window.fileUtils.isChildOfDirectory(projectRoot, absolutePath)
+  const isDocumentFile = window.fileUtils.isChildOfDirectory(documentDir, absolutePath)
+  if (!isProjectFile && !isDocumentFile) return absolutePath
+  return window.path.relative(documentDir, absolutePath)
+}
+
 const startTargetedImageUpload = async (options: {
   image: ImageUploadSource
   tabId: string
@@ -1056,27 +1098,29 @@ const startTargetedImageUpload = async (options: {
   alt: string
   title: string
   docPathname: string
+  projectRoot: string | null
   fallbackFolder: string
   preferences: UploadImagePreferences
 }): Promise<string> => {
   let localImage: ImageUploadSource = options.image
   let localSrc = ''
+  let localMarkdownSrc = ''
   try {
     localSrc = await persistLocalImageCopy(
       options.docPathname,
       options.image,
       options.fallbackFolder
     )
-    // Keep a real filesystem path as the upload source so PicGo receives the
-    // user's original path (including Unicode and spaces). Clipboard bitmaps
-    // and Files only exist in the renderer, so they upload the local copy.
-    if (typeof options.image !== 'string' || options.image.startsWith('data:')) {
-      localImage = localSrc
-    }
+    // Upload the local copy that is now on disk. The original source may be a
+    // project-relative path; PicGo receives the same absolute file the retry
+    // uses, so the first request cannot fail only because it was relative.
+    localImage = localSrc
+    localMarkdownSrc = relativeImageSrc(localSrc, options.docPathname, options.projectRoot)
   } catch {
     // Keep the original path/data URL visible; the upload can still use it,
     // and a failure notification still offers a retry.
     if (typeof options.image === 'string') localSrc = options.image
+    localMarkdownSrc = localSrc
   }
 
   // The tab can close while the local copy is being written. Do not create a
@@ -1090,9 +1134,10 @@ const startTargetedImageUpload = async (options: {
     // fast tab switch detaches it. Either way the upload still belongs to the
     // target: normal completion or activation will resolve it by targetId.
     const showLocalCopy = (): boolean => !!editor.value?.replaceImageByTarget(options.targetId, {
-      src: localSrc,
+      src: localMarkdownSrc || localSrc,
       alt: options.targetId,
-      title: options.title
+      title: options.title,
+      preserveTitle: true
     })
     if (!showLocalCopy()) requestAnimationFrame(showLocalCopy)
   }
@@ -1105,6 +1150,7 @@ const startTargetedImageUpload = async (options: {
     title: options.title,
     localImage,
     localSrc,
+    localMarkdownSrc,
     docPathname: options.docPathname,
     preferences: options.preferences
   })
@@ -1120,12 +1166,17 @@ const flushImageTasksForTab = (tabId: string): void => {
     // The local copy may have finished while this tab was inactive. Put it in
     // the document before any save while keeping the target marker for the
     // still-pending upload.
-    if ((task.status === 'uploading' || task.status === 'retryable') && task.localSrc) {
-      applyImageTaskSource(task, task.localSrc, task.targetId)
+    if (
+      (task.status === 'uploading' || task.status === 'retryable') &&
+      task.localSrc
+    ) {
+      applyImageTaskSource(task, task.localMarkdownSrc || task.localSrc, task.targetId)
       continue
     }
     if (task.status !== 'ready' && task.status !== 'ready-local') continue
-    const src = task.status === 'ready' ? task.finalSrc ?? '' : task.localSrc
+    const src = task.status === 'ready'
+      ? task.finalSrc ?? ''
+      : task.localMarkdownSrc || task.localSrc
     if (applyImageTaskTarget(task, src)) {
       task.status = 'done'
       task.finalSrc = src
@@ -1176,6 +1227,12 @@ const imageAction = async (
   let relativeBasePath: string | null = isTabSavedOnDisk
     ? window.path.dirname(currentPathname)
     : null
+  const projectRoot = (() => {
+    const root = (projectTree.value as { pathname?: string } | null | undefined)?.pathname
+    return isTabSavedOnDisk && root && window.fileUtils.isChildOfDirectory(root, currentPathname)
+      ? root
+      : null
+  })()
   if (isTabSavedOnDisk && imageRelativeDirectoryBase.value !== 'file' && projectTree.value) {
     const { pathname: rootPath } = projectTree.value as { pathname?: string }
     if (rootPath && window.fileUtils.isChildOfDirectory(rootPath, currentPathname)) {
@@ -1213,6 +1270,7 @@ const imageAction = async (
           alt,
           title,
           docPathname: currentPathname,
+          projectRoot,
           fallbackFolder: uploadFallbackFolder,
           preferences: uploadPreferencesSnapshot(
             preferencesStore.$state as unknown as UploadImagePreferences
@@ -1319,9 +1377,30 @@ const imagePathPicker = () => {
 // Tauri reports OS drop paths on the window, not the DOM drop event. The
 // bridge forwards image paths here; insert them through the same imageAction
 // as a pasted image so upload/folder/path preferences all apply.
-const handleDroppedImage = (event: Event): void => {
-  const path = (event as CustomEvent<unknown>).detail
+const handleDroppedImage = async (event: Event): Promise<void> => {
+  const detail = (event as CustomEvent<unknown>).detail
+  const value = typeof detail === 'string' ? { path: detail } : detail
+  const path = (value as { path?: unknown } | null | undefined)?.path
   if (typeof path !== 'string' || !path || sourceCode.value || !editor.value) return
+
+  // `editorRef` points at the element Muya replaced during construction, so
+  // hit-test against the live engine root instead of that detached node.
+  const root = editor.value.domNode
+  const position = (value as { position?: { x?: unknown; y?: unknown } } | null | undefined)?.position
+  if (position && typeof position.x === 'number' && typeof position.y === 'number') {
+    const scale = window.devicePixelRatio || 1
+    const x = position.x / scale
+    const y = position.y / scale
+    const hit = document.elementFromPoint(x, y)
+    if (!hit || !root.contains(hit)) return
+    if (!editor.value.setCursorByPoint(x, y)) return
+  } else if (!root.contains(document.activeElement)) {
+    // An old caller without coordinates must not turn a sidebar drop into an
+    // upload at the last editor cursor.
+    return
+  }
+
+  await allowImageFile(path)
   editor.value.focus()
   editor.value.pasteImage(path)
 }
@@ -2165,6 +2244,7 @@ onMounted(() => {
   // the document tree and instantiates the registered UI plugins).
   muya.init()
   editor.value = muya
+  refreshImageAccess().catch(() => undefined)
   // The last phase a user waits through: the engine has parsed the document
   // and put it on screen. Prints the renderer's startup line, once.
   reportStartup('editor ready')

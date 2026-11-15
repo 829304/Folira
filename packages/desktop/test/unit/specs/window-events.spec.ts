@@ -82,6 +82,16 @@ describe('native window notifications', () => {
     expect(accept).not.toHaveBeenCalled()
     listeners.drop({ payload: { type: 'drop', paths } })
     await vi.advanceTimersByTimeAsync(0)
-    expect(accept.mock.calls).toEqual(paths.map(path => [path]))
+    expect(accept.mock.calls).toEqual(paths.map(path => [path, undefined]))
+  })
+
+  it('forwards the physical drop point with the path', async() => {
+    const accept = vi.fn().mockResolvedValue(undefined)
+    installFileDrop(accept)
+    listeners.drop({
+      payload: { type: 'drop', paths: ['/docs/image.png'], position: { x: 120, y: 240 } }
+    } as never)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(accept).toHaveBeenCalledWith('/docs/image.png', { x: 120, y: 240 })
   })
 })

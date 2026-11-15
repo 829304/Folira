@@ -19,7 +19,7 @@ tauri-build = { version = "2", features = [] }
 # `devtools` keeps the WebView inspector (F12 / right-click → Inspect) available
 # in release builds too, so the renderer console is reachable while the Tauri
 # migration is still being verified.
-tauri = { version = "2", features = ["devtools", "protocol-asset"] }
+tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-opener = "2"
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
@@ -53,6 +53,8 @@ base64 = "0.23"
 # The upload only accepts a path, so the decoded image lives in a temp file that
 # has to disappear even when the request fails.
 tempfile = "3"
+# Preview requests put the absolute image path in the custom-protocol URL.
+percent-encoding = "2"
 
 [dev-dependencies]
 # Runtime for the `#[tokio::test]` fake-server tests in commands/picgo.rs.

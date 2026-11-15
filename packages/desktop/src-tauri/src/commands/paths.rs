@@ -5,16 +5,19 @@ use std::path::Path;
 
 const IMAGE_EXTENSIONS: [&str; 7] = ["jpeg", "jpg", "png", "gif", "svg", "webp", "bmp"];
 
-#[tauri::command]
-pub fn is_image(path: String) -> bool {
-    let p = Path::new(&path);
-    if !p.is_file() {
+pub fn is_image_path(path: &Path) -> bool {
+    if !path.is_file() {
         return false;
     }
-    p.extension()
+    path.extension()
         .and_then(|e| e.to_str())
         .map(|e| IMAGE_EXTENSIONS.contains(&e.to_lowercase().as_str()))
         .unwrap_or(false)
+}
+
+#[tauri::command]
+pub fn is_image(path: String) -> bool {
+    is_image_path(Path::new(&path))
 }
 
 /// Case-insensitive path equality fallback. The bridge shim only reaches here

@@ -10,6 +10,7 @@ import { ask, open as showOpenDialog, save as showSaveDialog } from '@tauri-apps
 import pathe from 'pathe'
 
 import { t } from '@/i18n'
+import { allowImageFile } from './image-access'
 import { trackOpenFile, untrackOpenFile } from './open-files'
 import { notifyFailure, pathAndReason } from './notify'
 import type { DispatchLocal } from './save'
@@ -106,5 +107,9 @@ export const askForImagePath = async(): Promise<string> => {
   const selected = await showOpenDialog({
     filters: [{ name: t('dialog.imageFilesFilter'), extensions: [...IMAGE_EXTENSIONS] }]
   })
-  return typeof selected === 'string' ? selected : ''
+  if (typeof selected === 'string') {
+    await allowImageFile(selected)
+    return selected
+  }
+  return ''
 }

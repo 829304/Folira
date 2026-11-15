@@ -618,6 +618,7 @@ async function pasteExternalData(clipboard: Clipboard, data: IPasteData, target:
         const { block, imageInfo: { token } } = selectedImage;
         const range = { ...token.range };
         const original = block.text.slice(range.start, range.end);
+        const originalAlt = typeof token.attrs.alt === 'string' ? token.attrs.alt : '';
         const src = await resolveImageSrc(clipboard, imageFile);
         // A stale image paste must not fall through into a different text selection.
         if (muya.isReadOnly || !muya.isBlockInDocument(block)
@@ -625,7 +626,7 @@ async function pasteExternalData(clipboard: Clipboard, data: IPasteData, target:
             return;
         }
         if (src !== null) {
-            await replaceImageAt(clipboard, block, range, src);
+            await replaceImageAt(clipboard, block, range, src, originalAlt);
             return;
         }
     }

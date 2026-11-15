@@ -20,6 +20,8 @@ export interface ImageUploadTask {
   localImage: ImageUploadSource
   /** Absolute path when the local copy succeeded. */
   localSrc: string
+  /** Relative path written into Markdown for project-internal attachments. */
+  localMarkdownSrc?: string
   docPathname: string
   preferences: UploadImagePreferences
   status: ImageUploadStatus
@@ -202,18 +204,29 @@ const parseImageAt = (line: string, start: number): ParsedImage | null => {
   }
 }
 
-/** Replace only the image whose alt is `targetId`, preserving its title. */
-const replaceTargetImage = (markdown: string, targetId: string, src: string): string => {
+const escapeMarkdownAlt = (alt: string): string =>
+  alt.replace(/([\\[\]])/g, '\\$1').replace(/\r?\n/g, ' ')
+
+/** Replace only the image whose alt is `targetId`, restoring the user's alt. */
+const replaceTargetImage = (
+  markdown: string,
+  targetId: string,
+  src: string,
+  alt: string
+): string => {
   const lines = markdown.split('\n')
   let fence: { char: string; length: number } | null = null
+  const withoutBlockquote = (line: string): string =>
+    line.replace(/^\s{0,3}(?:>\s?)+/, '')
   for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     const line = lines[lineIndex]
+    const fenceLine = withoutBlockquote(line)
     if (fence) {
       const close = new RegExp(`^\\s{0,3}${fence.char}{${fence.length},}\\s*$`)
-      if (close.test(line)) fence = null
+      if (close.test(fenceLine)) fence = null
       continue
     }
-    const open = /^\s{0,3}(`{3,}|~{3,})/.exec(line)
+    const open = /^\s{0,3}(`{3,}|~{3,})/.exec(fenceLine)
     if (open) {
       fence = { char: open[1][0], length: open[1].length }
       continue
@@ -236,7 +249,7 @@ const replaceTargetImage = (markdown: string, targetId: string, src: string): st
         const image = parseImageAt(line, cursor)
         if (image) {
           if (image.alt === targetId) {
-            const replacement = `![${image.alt}](${encodeImageDestination(src)}${image.titleSuffix})`
+            const replacement = `![${escapeMarkdownAlt(alt)}](${encodeImageDestination(src)}${image.titleSuffix})`
             lines[lineIndex] = `${line.slice(0, cursor)}${replacement}${line.slice(image.end)}`
             return lines.join('\n')
           }
@@ -272,7 +285,8 @@ export const materializePendingImageLocals = (tabId: string, markdown: string): 
       src = task.localSrc
     }
     if (!src) continue
-    result = replaceTargetImage(result, task.targetId, src)
+    if (task.status !== 'ready' && task.localMarkdownSrc) src = task.localMarkdownSrc
+    result = replaceTargetImage(result, task.targetId, src, task.alt)
   }
   return result
 }

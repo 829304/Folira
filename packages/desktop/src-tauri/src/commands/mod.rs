@@ -3,6 +3,7 @@ pub mod boot;
 pub mod cmd;
 pub mod fs;
 pub mod glob;
+pub mod image_access;
 pub mod markdown;
 pub mod paths;
 pub mod picgo;

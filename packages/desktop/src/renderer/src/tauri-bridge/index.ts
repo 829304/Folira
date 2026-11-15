@@ -15,7 +15,7 @@
 // watcher, ripgrep, fonts and updater channels are stubbed to degrade
 // gracefully (warn + resolve) until their Rust handlers land.
 
-import { convertFileSrc, invoke } from '@tauri-apps/api/core'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
@@ -39,6 +39,7 @@ import {
 } from './preferences'
 import { exportDocument, printDocument, type ExportPayload } from './export'
 import { askForImagePath, moveOpenFileTo, renameOpenFile } from './files'
+import { imagePreviewSrc } from './image-access'
 import { askForImageAutoPath } from './image-path'
 import { picgoStatus, picgoTestUpload, uploadImage } from './upload'
 import { askForImportFile, canImportWithPandoc, importWithPandoc } from './import'
@@ -62,8 +63,8 @@ import { resolveInitialTheme } from './theme'
 import { setLanguage, t } from '@/i18n'
 
 // WebView2 refuses `file:` images from an HTTP document origin. Muya resolves
-// local Markdown image paths to `file:` URLs for display; route those through
-// Tauri's asset protocol here while leaving the Markdown source unchanged.
+// local Markdown image paths to `file:` URLs for display; route authorized
+// ones through the `foliraimg` custom protocol while leaving Markdown intact.
 const installLocalImageResolver = (): void => {
   if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) return
   ;(window as unknown as {
@@ -73,11 +74,10 @@ const installLocalImageResolver = (): void => {
       const withoutScheme = src.replace(/^file:\/\//i, '')
       const decoded = decodeURIComponent(withoutScheme)
       const path = /^\/[A-Za-z]:\//.test(decoded) ? decoded.slice(1) : decoded
-      // Local images may legitimately live in the project root, a configured
-      // image folder, a `../` sibling directory, or anywhere the user opened a
-      // document. The asset protocol scope therefore has to be broad; limiting
-      // this resolver to one directory broke those normal Markdown layouts.
-      return convertFileSrc(path)
+      // Only paths inside the current document/project, the configured image
+      // folder, app data, or an explicit file selection are previewable. The
+      // Rust protocol validates the same allowlist again before serving bytes.
+      return imagePreviewSrc(path) ?? src
     } catch {
       return src
     }
@@ -952,13 +952,15 @@ export async function installTauriBridge(): Promise<void> {
     (_event, payload) => fire(handleDiskChange(payload, dispatchLocal, bootPlatform)),
     false
   )
-  installFileDrop(async(path) => {
+  installFileDrop(async(path, position) => {
     // Tauri reports the dropped path here, not on the DOM drop event, so this
     // is the only place an image dropped from Explorer can reach the editor.
-    // The editor owns the insertion target; forward the path and let it route
-    // through imageAction like a pasted image.
+    // The editor owns the insertion target; forward the path plus the physical
+    // drop point so it can place the caret instead of reusing a stale cursor.
     if (await window.fileUtils.isImageFile(path)) {
-      window.dispatchEvent(new CustomEvent('folira:image-drop', { detail: path }))
+      window.dispatchEvent(new CustomEvent('folira:image-drop', {
+        detail: { path, position }
+      }))
       return
     }
     // Dropping a .docx is an import, not an open; anything else is neither.

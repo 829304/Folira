@@ -82,12 +82,20 @@ export const installWindowEvents = (dispatchLocal: DispatchLocal): void => {
  * belongs with the code that knows both file-type lists, so `accept` gets every
  * dropped path and makes that call.
  */
-export const installFileDrop = (accept: (path: string) => Promise<void>): void => {
+export interface DropPosition {
+  x: number
+  y: number
+}
+
+export const installFileDrop = (
+  accept: (path: string, position?: DropPosition) => Promise<void>
+): void => {
   fire(
     getCurrentWindow().onDragDropEvent((event) => {
       if (event.payload.type !== 'drop') return
+      const { position } = event.payload
       for (const path of event.payload.paths) {
-        fire(accept(path))
+        fire(accept(path, position))
       }
     })
   )
