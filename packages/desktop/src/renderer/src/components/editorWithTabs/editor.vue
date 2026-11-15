@@ -1406,9 +1406,13 @@ const handleDroppedImage = async (event: Event): Promise<void> => {
     return
   }
 
-  await allowImageFile(path)
-  editor.value.focus()
-  editor.value.pasteImage(path)
+  try {
+    await allowImageFile(path)
+    editor.value.focus()
+    await editor.value.pasteImage(path)
+  } catch (error) {
+    console.warn('[editor] cannot insert the dropped image:', error)
+  }
 }
 
 const keyup = (event: KeyboardEvent) => {
