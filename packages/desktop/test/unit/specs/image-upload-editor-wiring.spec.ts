@@ -37,6 +37,8 @@ describe('image upload editor wiring', () => {
     expect(editor).toContain('elementFromPoint')
     expect(editor).toContain('setCursorByPoint')
     expect(editor).toContain('allowImageFile(path)')
+    expect(editor).toContain('editor.value !== originEditor')
+    expect(editor).toContain('currentFile.value?.id !== originTabId')
   })
 
   it('uploads the resolved local copy on the first request', () => {
