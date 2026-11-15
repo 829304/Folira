@@ -238,7 +238,7 @@ pub fn read_markdown_file(
     auto_normalize_line_endings: Option<bool>,
 ) -> Result<MarkdownDocument, String> {
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.record_open_files(std::slice::from_ref(&path));
+        access.record_open_file(&path);
     }
     load_markdown(
         &path,

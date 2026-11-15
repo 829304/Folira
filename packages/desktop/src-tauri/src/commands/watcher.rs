@@ -204,7 +204,7 @@ pub fn watch_project(
         return Err(format!("Not a directory: {path}"));
     }
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.record_project(&path);
+        access.record_project(Some(&path));
     }
 
     *tree_exclusions().lock().map_err(|e| e.to_string())? = glob::compile(&exclusions);
@@ -232,7 +232,10 @@ pub fn watch_project(
 }
 
 #[tauri::command]
-pub fn unwatch_project() {
+pub fn unwatch_project(app: AppHandle) {
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        access.record_project(None);
+    }
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
     }
@@ -307,10 +310,17 @@ pub fn watch_open_files(app: AppHandle, paths: Vec<String>) -> Result<(), String
 /// a closing window can send. Clearing it there turned a failed close into a
 /// permanently deaf window; dropping it when the window is really gone keeps the
 /// watch alive for as long as the editor is.
-pub fn unwatch_open_files() {
+fn clear_open_file_watcher() {
     if let Ok(mut active) = open_file_watcher().lock() {
         *active = None;
     }
+}
+
+pub fn unwatch_open_files(app: AppHandle) {
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        access.clear_open_files();
+    }
+    clear_open_file_watcher();
 }
 #[cfg(test)]
 mod tests {
@@ -325,11 +335,11 @@ mod tests {
             .expect("the platform should offer a watcher");
         *open_file_watcher().lock().unwrap() = Some(watcher);
 
-        unwatch_open_files();
+        clear_open_file_watcher();
 
         assert!(open_file_watcher().lock().unwrap().is_none());
         // A second call after a successful close must stay harmless.
-        unwatch_open_files();
+        clear_open_file_watcher();
         assert!(open_file_watcher().lock().unwrap().is_none());
     }
 

@@ -3,7 +3,9 @@
 
 use std::path::Path;
 
-const IMAGE_EXTENSIONS: [&str; 7] = ["jpeg", "jpg", "png", "gif", "svg", "webp", "bmp"];
+const IMAGE_EXTENSIONS: [&str; 11] = [
+    "jpeg", "jpg", "png", "gif", "svg", "webp", "bmp", "ico", "tif", "tiff", "avif",
+];
 
 pub fn is_image_path(path: &Path) -> bool {
     if !path.is_file() {

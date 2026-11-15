@@ -314,13 +314,18 @@ const imageAccessRoots = computed(() => {
   }
   const projectPath = (projectTree.value as { pathname?: string } | null | undefined)?.pathname
   if (projectPath && window.path.isAbsolute(projectPath)) roots.push(projectPath)
-  const documentName = currentFile.value?.filename.replace(/\.[^/.]+$/, '') ?? ''
   const folderTemplate = imageFolderPath.value
   const hasFilenamePlaceholder = /\$\{filename\}/.test(folderTemplate)
-  const folder = hasFilenamePlaceholder
-    ? (documentName ? folderTemplate.replace(/\$\{filename\}/g, documentName) : '')
-    : folderTemplate
-  if (folder && !folder.includes('${') && window.path.isAbsolute(folder)) roots.push(folder)
+  if (hasFilenamePlaceholder) {
+    for (const tab of tabs.value) {
+      const name = tab.filename.replace(/\.[^/.]+$/, '')
+      if (!name) continue
+      const folder = folderTemplate.replace(/\$\{filename\}/g, name)
+      if (window.path.isAbsolute(folder)) roots.push(folder)
+    }
+  } else if (folderTemplate && window.path.isAbsolute(folderTemplate)) {
+    roots.push(folderTemplate)
+  }
   const userData = window.electron.paths?.userData
   if (userData) roots.push(window.path.join(userData, 'images'))
   return [...new Set(roots)]
@@ -1241,9 +1246,12 @@ const imageAction = async (
   // the result into an insertion in the new document.
   const originFile = currentFile.value
   const originTabId = originFile.id
+  const originEditor = editor.value
   const { filename, pathname: currentPathname } = originFile
   if (typeof image === 'string' && window.path.isAbsolute(image)) await allowImageFile(image)
-  if (currentFile.value?.id !== originTabId) return typeof image === 'string' ? image : ''
+  if (currentFile.value?.id !== originTabId || editor.value !== originEditor) {
+    return typeof image === 'string' ? image : ''
+  }
 
   // Figure out the current working directory.
   // Save an image relative to the file, otherwise use the project root when available.

@@ -1,5 +1,6 @@
 import { lexer } from 'marked'
 
+import { allowLocalImageCopy } from '@/tauri-bridge/image-access'
 import type { UploadImagePreferences } from '@/util/fileSystem'
 
 export type ImageUploadStatus =
@@ -265,6 +266,7 @@ export const materializePendingImageLocalsForSave = async(
           if (!(await window.fileUtils.pathExists(targetFile))) {
             await window.fileUtils.copy(task.localSrc, targetFile)
           }
+          await allowLocalImageCopy(targetFile, targetPathname)
           src = relativeCandidate
         } catch {
           // Copy failure is not fatal for the save; an absolute source still

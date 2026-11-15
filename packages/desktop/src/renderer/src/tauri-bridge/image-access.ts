@@ -57,12 +57,15 @@ export const syncImageAccessPreferences = async(): Promise<void> => {
 }
 
 /** Authorize an app-created attachment (new userData/images folder included). */
-export const allowLocalImageCopy = async(path: string): Promise<void> => {
+export const allowLocalImageCopy = async(
+  path: string,
+  documentPath?: string
+): Promise<void> => {
   if (!path) return
   files.add(normalizePath(path))
   if (!('__TAURI_INTERNALS__' in window)) return
   try {
-    await invoke('image_access_allow_local_copy', { path })
+    await invoke('image_access_allow_local_copy', { path, documentPath })
   } catch (error) {
     console.warn('[tauri-bridge] cannot authorize the local image copy:', error)
   }

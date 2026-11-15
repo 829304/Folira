@@ -109,7 +109,7 @@ pub fn run() {
             // The untitled-document attachment folder may not exist yet; the
             // root is still recorded so the first created copy can be allowed.
             app.state::<commands::image_access::ImageAccess>()
-                .record_root(&image_root);
+                .record_data_root(&image_root);
 
             let menu = menu::build_menu(app.handle())?;
             app.set_menu(menu)?;
@@ -135,7 +135,7 @@ pub fn run() {
                 // drop it is here. Doing it from the renderer meant a close that
                 // failed had already stopped the watch.
                 if window::is_editor_window(window.label()) {
-                    commands::watcher::unwatch_open_files();
+                    commands::watcher::unwatch_open_files(window.app_handle().clone());
                 }
             }
             _ => {}

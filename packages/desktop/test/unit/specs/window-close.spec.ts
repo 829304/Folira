@@ -80,12 +80,12 @@ describe('closing a window', () => {
     // its way. It is dropped when the editor window is really destroyed instead.
     expect(bridgeWindow).not.toContain('open-files')
     expect(bridgeWindow).not.toContain('clearTrackedOpenFiles')
-    expect(watcher).toContain('pub fn unwatch_open_files()')
+    expect(watcher).toContain('pub fn unwatch_open_files(app: AppHandle)')
     const destroyed = lib.slice(lib.indexOf('tauri::WindowEvent::Destroyed'))
-    expect(destroyed).toContain('commands::watcher::unwatch_open_files()')
+    expect(destroyed).toContain('commands::watcher::unwatch_open_files(window.app_handle().clone())')
     expect(destroyed.indexOf('window::is_editor_window(window.label())')).toBeGreaterThan(-1)
     expect(destroyed.indexOf('window::is_editor_window(window.label())')).toBeLessThan(
-      destroyed.indexOf('commands::watcher::unwatch_open_files()')
+      destroyed.indexOf('commands::watcher::unwatch_open_files(window.app_handle().clone())')
     )
   })
 

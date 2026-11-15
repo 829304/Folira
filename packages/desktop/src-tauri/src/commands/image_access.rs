@@ -14,53 +14,111 @@ use super::paths::is_image_path;
 
 #[derive(Default)]
 struct ImageAccessState {
-    roots: Vec<PathBuf>,
+    open_roots: Vec<PathBuf>,
+    project_roots: Vec<PathBuf>,
+    config_roots: Vec<PathBuf>,
+    data_roots: Vec<PathBuf>,
     files: HashSet<PathBuf>,
 }
 
-/// Directories and explicitly selected files the renderer may show or upload.
+/// Directories and explicitly selected files the editor may show or upload.
 ///
-/// Roots are directory trees; `files` is the exact-file allowance used when the
-/// user picks or drops an image outside an opened document/project folder.
+/// Roots are grouped by the operation that granted them so closing a document
+/// or switching projects can revoke exactly that grant instead of growing a
+/// process-lifetime allowlist.
 #[derive(Default)]
 pub struct ImageAccess {
     state: RwLock<ImageAccessState>,
 }
 
+fn canonical_dir(path: &Path) -> Option<PathBuf> {
+    let canonical = std::fs::canonicalize(path).ok()?;
+    canonical.is_dir().then_some(canonical)
+}
+
+fn roots_for_files(files: &[String]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for file in files {
+        let Ok(canonical) = std::fs::canonicalize(file) else {
+            continue;
+        };
+        if let Some(parent) = canonical.parent().and_then(canonical_dir) {
+            if !roots.contains(&parent) {
+                roots.push(parent);
+            }
+        }
+    }
+    roots
+}
+
 impl ImageAccess {
-    fn push_root(&self, root: &Path) {
-        let Ok(canonical) = std::fs::canonicalize(root) else {
+    /// Replace the open-document roots with the current tab set.
+    pub fn record_open_files(&self, files: &[String]) {
+        let next = roots_for_files(files);
+        if let Ok(mut state) = self.state.write() {
+            state.open_roots = next;
+        }
+    }
+
+    /// Record one document opened before the debounced watcher catches up.
+    pub fn record_open_file(&self, file: &str) {
+        let roots = roots_for_files(std::slice::from_ref(&file.to_string()));
+        if let Ok(mut state) = self.state.write() {
+            for root in roots {
+                if !state.open_roots.contains(&root) {
+                    state.open_roots.push(root);
+                }
+            }
+        }
+    }
+
+    /// Replace the watched project root; `None` clears it.
+    pub fn record_project(&self, root: Option<&str>) {
+        let next = root
+            .and_then(|root| canonical_dir(Path::new(root)))
+            .into_iter()
+            .collect();
+        if let Ok(mut state) = self.state.write() {
+            state.project_roots = next;
+        }
+    }
+
+    /// Replace the configured-image-folder grant read from preferences.
+    pub fn record_config_root(&self, root: Option<&Path>) {
+        let next = root.and_then(canonical_dir).into_iter().collect();
+        if let Ok(mut state) = self.state.write() {
+            state.config_roots = next;
+        }
+    }
+
+    pub fn record_data_root(&self, root: &Path) {
+        let Some(canonical) = canonical_dir(root) else {
             return;
         };
-        if !canonical.is_dir() {
-            return;
-        }
         if let Ok(mut state) = self.state.write() {
-            if !state.roots.contains(&canonical) {
-                state.roots.push(canonical);
+            if !state.data_roots.contains(&canonical) {
+                state.data_roots.push(canonical);
             }
         }
     }
 
-    /// Record the directory behind a document the editor actually opened.
-    pub fn record_open_files(&self, files: &[String]) {
-        for file in files {
-            let Ok(canonical) = std::fs::canonicalize(file) else {
-                continue;
-            };
-            if let Some(parent) = canonical.parent() {
-                self.push_root(parent);
-            }
+    pub fn clear_open_files(&self) {
+        if let Ok(mut state) = self.state.write() {
+            state.open_roots.clear();
         }
     }
 
-    /// Record a project root the sidebar natively scanned and watched.
-    pub fn record_project(&self, root: &str) {
-        self.push_root(Path::new(root));
-    }
-
-    pub fn record_root(&self, root: &Path) {
-        self.push_root(root);
+    /// A Save-As target directory is a user-selected document location; record
+    /// it so a copied pending attachment can be shown immediately.
+    pub fn record_save_target(&self, document: &Path) {
+        let Some(parent) = document.parent().and_then(canonical_dir) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            if !state.open_roots.contains(&parent) {
+                state.open_roots.push(parent);
+            }
+        }
     }
 
     pub fn allow_file(&self, path: &Path) -> Result<(), String> {
@@ -83,11 +141,13 @@ impl ImageAccess {
         if state.files.contains(&canonical) {
             return Some(canonical);
         }
-        if state
-            .roots
+        let roots = state
+            .open_roots
             .iter()
-            .any(|root| path_is_under(&canonical, root))
-        {
+            .chain(state.project_roots.iter())
+            .chain(state.config_roots.iter())
+            .chain(state.data_roots.iter());
+        if roots.into_iter().any(|root| path_is_under(&canonical, root)) {
             return Some(canonical);
         }
         None
@@ -154,7 +214,7 @@ pub fn image_access_sync_preferences(app: AppHandle) -> Result<(), String> {
         PathBuf::from(folder)
     };
     if candidate.is_absolute() {
-        app.state::<ImageAccess>().record_root(&candidate);
+        app.state::<ImageAccess>().record_config_root(Some(&candidate));
     }
     Ok(())
 }
@@ -184,6 +244,7 @@ pub async fn pick_image_path(app: AppHandle) -> Option<String> {
 pub fn image_access_allow_local_copy(
     app: AppHandle,
     path: String,
+    document_path: Option<String>,
 ) -> Result<(), String> {
     let canonical = std::fs::canonicalize(&path)
         .map_err(|error| format!("cannot resolve local image copy: {error}"))?;
@@ -195,7 +256,21 @@ pub fn image_access_allow_local_copy(
         .and_then(|data| std::fs::canonicalize(&data.dir).ok())
         .is_some_and(|root| path_is_under(&canonical, &root));
     if !under_data && !app.state::<ImageAccess>().allows(&canonical) {
-        return Err("local attachment is outside the app data root".to_string());
+        let Some(document) = document_path.as_deref() else {
+            return Err("local attachment is outside the app data root".to_string());
+        };
+        let document_path = std::path::PathBuf::from(document);
+        let Some(parent) = document_path.parent() else {
+            return Err("local attachment has no save target".to_string());
+        };
+        if !path_is_under(
+            &canonical,
+            &std::fs::canonicalize(parent).map_err(|error| error.to_string())?,
+        ) {
+            return Err("local attachment is outside the document directory".to_string());
+        }
+        app.state::<ImageAccess>()
+            .record_save_target(&document_path);
     }
     app.state::<ImageAccess>()
         .allow_file(Path::new(&canonical))?;
@@ -285,7 +360,7 @@ mod tests {
         fs::write(&outside, [2u8]).unwrap();
 
         let access = ImageAccess::default();
-        access.record_root(&dir.join("assets"));
+        access.record_config_root(Some(&dir.join("assets")));
         assert!(access.allows(&inside));
         assert!(!access.allows(&outside));
         assert!(access.allowed_upload_path(&inside).is_some());
@@ -310,6 +385,38 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_document_revokes_its_directory() {
+        let dir = scratch("revoke");
+        let document = dir.join("note.md");
+        let image = dir.join("assets").join("image.png");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&document, b"# note").unwrap();
+        fs::write(&image, [1u8]).unwrap();
+
+        let access = ImageAccess::default();
+        access.record_open_file(document.to_string_lossy().as_ref());
+        assert!(access.allows(&image));
+        access.clear_open_files();
+        assert!(!access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn closing_a_project_revokes_its_root() {
+        let dir = scratch("project-revoke");
+        let image = dir.join("assets").join("image.png");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&image, [1u8]).unwrap();
+
+        let access = ImageAccess::default();
+        access.record_project(Some(dir.to_string_lossy().as_ref()));
+        assert!(access.allows(&image));
+        access.record_project(None);
+        assert!(!access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn explicit_file_allowance_is_canonical() {
         let dir = scratch("file");
         let image = dir.join("selected.png");
@@ -327,7 +434,7 @@ mod tests {
         let text = dir.join("note.txt");
         fs::write(&text, b"not an image").unwrap();
         let access = ImageAccess::default();
-        access.record_root(&dir);
+        access.record_config_root(Some(&dir));
         assert!(access.allows(&text));
         assert!(access.allowed_upload_path(&text).is_none());
         let _ = fs::remove_dir_all(dir);
