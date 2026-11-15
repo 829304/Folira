@@ -309,9 +309,12 @@ const imageAccessRoots = computed(() => {
   }
   const projectPath = (projectTree.value as { pathname?: string } | null | undefined)?.pathname
   if (projectPath && window.path.isAbsolute(projectPath)) roots.push(projectPath)
-  // A `${filename}` placeholder is resolved per document inside imageAction;
-  // the raw template is not a directory.
-  const folder = imageFolderPath.value
+  const documentName = currentFile.value?.filename.replace(/\.[^/.]+$/, '') ?? ''
+  const folderTemplate = imageFolderPath.value
+  const hasFilenamePlaceholder = /\$\{filename\}/.test(folderTemplate)
+  const folder = hasFilenamePlaceholder
+    ? (documentName ? folderTemplate.replace(/\$\{filename\}/g, documentName) : '')
+    : folderTemplate
   if (folder && !folder.includes('${') && window.path.isAbsolute(folder)) roots.push(folder)
   const userData = window.electron.paths?.userData
   if (userData) roots.push(window.path.join(userData, 'images'))
@@ -1218,6 +1221,9 @@ const imageAction = async (
 ): Promise<string> => {
   // TODO(Refactor): Refactor this method.
   if (!currentFile.value) return ''
+  // Typing/picking/clipboard paths reach imageAction without passing through
+  // the file picker hook; treat an absolute path there as an explicit choice.
+  if (typeof image === 'string' && window.path.isAbsolute(image)) await allowImageFile(image)
   const originTabId = currentFile.value.id
   const { filename, pathname: currentPathname } = currentFile.value
 

@@ -54,28 +54,36 @@ impl ImageAccess {
         Ok(())
     }
 
-    fn allows(&self, path: &Path) -> bool {
-        let Ok(canonical) = std::fs::canonicalize(path) else {
-            return false;
-        };
-        let Ok(state) = self.state.read() else {
-            return false;
-        };
+    /// Resolve a path once, then check the canonical result. Callers must use
+    /// the returned path rather than their input: checking one spelling and
+    /// reading another leaves a local swap window.
+    fn allowed_path(&self, path: &Path) -> Option<PathBuf> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        let state = self.state.read().ok()?;
         if state.files.contains(&canonical) {
-            return true;
+            return Some(canonical);
         }
-        state
+        if state
             .roots
             .iter()
             .any(|root| path_is_under(&canonical, root))
+        {
+            return Some(canonical);
+        }
+        None
+    }
+
+    fn allows(&self, path: &Path) -> bool {
+        self.allowed_path(path).is_some()
     }
 
     /// An upload path must be a readable image inside the same allowlist. This
     /// is deliberately checked again in Rust: the renderer decides what to
     /// show, but PicGo is handed the path natively and must not be a confused
     /// deputy for arbitrary files.
-    pub fn allows_upload_path(&self, path: &Path) -> bool {
-        path.is_file() && is_image_path(path) && self.allows(path)
+    pub fn allowed_upload_path(&self, path: &Path) -> Option<PathBuf> {
+        let canonical = self.allowed_path(path)?;
+        (canonical.is_file() && is_image_path(&canonical)).then_some(canonical)
     }
 }
 
@@ -124,18 +132,18 @@ pub fn handle_image_request(
     };
     let path = Path::new(decoded.as_ref());
     let access = app.state::<ImageAccess>();
-    if !access.allows(path) {
+    let Some(path) = access.allowed_path(path) else {
         return error_response(StatusCode::FORBIDDEN, "image path is not authorized");
-    }
-    if !is_image_path(path) {
+    };
+    if !is_image_path(&path) {
         return error_response(StatusCode::NOT_FOUND, "path is not an image file");
     }
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(bytes) = std::fs::read(&path) else {
         return error_response(StatusCode::NOT_FOUND, "image file cannot be read");
     };
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type(path))
+        .header(header::CONTENT_TYPE, content_type(&path))
         .header(header::CACHE_CONTROL, "no-store")
         .body(bytes)
         .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error"))
@@ -200,8 +208,8 @@ mod tests {
             .unwrap();
         assert!(access.allows(&inside));
         assert!(!access.allows(&outside));
-        assert!(access.allows_upload_path(&inside));
-        assert!(!access.allows_upload_path(&outside));
+        assert!(access.allowed_upload_path(&inside).is_some());
+        assert!(access.allowed_upload_path(&outside).is_none());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -227,7 +235,7 @@ mod tests {
             .set_roots(vec![dir.to_string_lossy().into_owned()])
             .unwrap();
         assert!(access.allows(&text));
-        assert!(!access.allows_upload_path(&text));
+        assert!(access.allowed_upload_path(&text).is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

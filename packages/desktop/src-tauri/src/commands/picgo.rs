@@ -128,10 +128,10 @@ pub async fn picgo_upload(
     // of this function, so the file exists for the whole request and is deleted
     // by its destructor afterwards — including on the error paths below.
     let temp_parent = temp_dir_for_app(&app);
-    let source = resolve_source_in(&request, temp_parent.as_deref())?;
+    let mut source = resolve_source_in(&request, temp_parent.as_deref())?;
     if source._temp.is_none() {
         let access = app.state::<super::image_access::ImageAccess>();
-        if !access.allows_upload_path(Path::new(&source.path)) {
+        let Some(canonical) = access.allowed_upload_path(Path::new(&source.path)) else {
             return Err(PicgoUploadError::new(
                 "rejected",
                 format!(
@@ -139,7 +139,10 @@ pub async fn picgo_upload(
                     source.path
                 ),
             ));
-        }
+        };
+        // Send the path that was authorized, not the renderer's alternate
+        // spelling, so PicGo cannot be redirected after the check.
+        source.path = canonical.to_string_lossy().into_owned();
     }
     let client = client()?;
     upload_path(&client, &base_url(), &source.path).await
