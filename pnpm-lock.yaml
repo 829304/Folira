@@ -171,6 +171,12 @@ importers:
       prismjs:
         specifier: ^1.30.0
         version: 1.30.0
+      remark-gfm:
+        specifier: ^4.0.1
+        version: 4.0.1
+      remark-parse:
+        specifier: ^11.0.0
+        version: 11.0.0
       snabbdom:
         specifier: ^3.6.4
         version: 3.6.4
@@ -186,6 +192,9 @@ importers:
       underscore:
         specifier: ^1.13.8
         version: 1.13.8
+      unified:
+        specifier: ^11.0.5
+        version: 11.0.5
       vega-embed:
         specifier: ^7.1.0
         version: 7.1.0(vega-lite@6.5.0(vega@6.4.0))(vega@6.4.0)

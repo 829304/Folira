@@ -14,6 +14,7 @@ use super::paths::is_image_path;
 
 #[derive(Default)]
 struct ImageAccessState {
+    native_documents: HashSet<PathBuf>,
     open_files: HashSet<PathBuf>,
     open_roots: Vec<PathBuf>,
     project_roots: Vec<PathBuf>,
@@ -77,6 +78,37 @@ impl ImageAccess {
         }
     }
 
+    /// Remember a path that a native picker, native menu, CLI launch or the
+    /// persisted session snapshot selected.
+    pub fn authorize_document(&self, file: &str) {
+        let Ok(canonical) = std::fs::canonicalize(file) else {
+            return;
+        };
+        if !is_markdown_file(&canonical) {
+            return;
+        }
+        let parent = canonical.parent().and_then(canonical_dir);
+        if let Ok(mut state) = self.state.write() {
+            state.native_documents.insert(canonical.clone());
+            state.open_files.insert(canonical);
+            if let Some(parent) = parent {
+                if !state.open_roots.contains(&parent) {
+                    state.open_roots.push(parent);
+                }
+            }
+        }
+    }
+
+    pub fn is_native_document(&self, file: &str) -> bool {
+        let Ok(canonical) = std::fs::canonicalize(file) else {
+            return false;
+        };
+        self.state
+            .read()
+            .map(|state| state.native_documents.contains(&canonical))
+            .unwrap_or(false)
+    }
+
     /// Record one document actually read from disk.
     pub fn record_open_file(&self, file: &str) {
         let Ok(canonical) = std::fs::canonicalize(file) else {
@@ -130,6 +162,7 @@ impl ImageAccess {
         if let Ok(mut state) = self.state.write() {
             state.open_files.clear();
             state.open_roots.clear();
+            state.native_documents.clear();
         }
     }
 
@@ -286,6 +319,25 @@ pub fn image_access_allow_local_copy(
     Ok(())
 }
 
+/// Native Open File dialog: the selection authorizes that document's directory.
+#[tauri::command]
+pub async fn pick_markdown_file(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let file = app
+        .dialog()
+        .file()
+        .add_filter(
+            "Markdown",
+            &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt"],
+        )
+        .blocking_pick_file()?;
+    let path = file.into_path().ok()?;
+    app.state::<ImageAccess>()
+        .authorize_document(&path.to_string_lossy());
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// Native project folder dialog: the selection authorizes the project tree.
 #[tauri::command]
 pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
@@ -303,21 +355,24 @@ pub fn image_access_restore_session_project(app: AppHandle) -> Result<(), String
     let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
         return Ok(());
     };
-    let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) else {
-        return Ok(());
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
-        return Ok(());
-    };
-    if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
-        app.state::<ImageAccess>().record_project(Some(project));
+    // A fresh install has no session file; the startup-folder preference is
+    // still a Rust-read setting and must be authorized.
+    if let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) {
+            if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
+                app.state::<ImageAccess>().record_project(Some(project));
+            }
+            if let Some(tabs) = value.get("tabs").and_then(|value| value.as_array()) {
+                for tab in tabs.iter().filter_map(|tab| tab.as_str()) {
+                    app.state::<ImageAccess>().authorize_document(tab);
+                }
+            }
+        }
     }
-    // `Startup: folder` uses the persisted default directory without a native
-    // picker; it is still a Rust-read preference, not a renderer argument.
     if let Ok(preferences) = std::fs::read_to_string(data.preferences()) {
         if let Ok(preferences) = serde_json::from_str::<serde_json::Value>(&preferences) {
             if let Some(directory) = preferences
-                .get("defaultDirectory")
+                .get("defaultDirectoryToOpen")
                 .and_then(|value| value.as_str())
             {
                 app.state::<ImageAccess>().record_project(Some(directory));
@@ -517,6 +572,19 @@ mod tests {
         access.record_open_file(document.to_string_lossy().as_ref());
         access.record_open_files(&[document.to_string_lossy().into_owned()]);
         assert!(access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn documents_require_native_authorization_before_reading() {
+        let dir = scratch("native-doc");
+        let document = dir.join("note.md");
+        fs::write(&document, b"# note").unwrap();
+
+        let access = ImageAccess::default();
+        assert!(!access.is_native_document(document.to_string_lossy().as_ref()));
+        access.authorize_document(document.to_string_lossy().as_ref());
+        assert!(access.is_native_document(document.to_string_lossy().as_ref()));
         let _ = fs::remove_dir_all(dir);
     }
 

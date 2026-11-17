@@ -20,7 +20,6 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { writeText, readText } from '@tauri-apps/plugin-clipboard-manager'
-import { open as showOpenDialog } from '@tauri-apps/plugin-dialog'
 import { openUrl, openPath, revealItemInDir } from '@tauri-apps/plugin-opener'
 import pathe from 'pathe'
 
@@ -268,9 +267,7 @@ const handleFormatLinkClick = async(payload: unknown): Promise<void> => {
 
 /** Prompt for a markdown file and open it as another tab in this window. */
 const askForOpenFile = async(): Promise<void> => {
-  const selected = await showOpenDialog({
-    filters: [{ name: 'Markdown', extensions: [...MARKDOWN_EXTENSIONS] }]
-  })
+  const selected = await invoke<string | null>('pick_markdown_file')
   if (typeof selected === 'string') await openFileAsTab(selected, {})
 }
 

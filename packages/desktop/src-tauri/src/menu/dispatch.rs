@@ -92,6 +92,9 @@ fn open_file<R: Runtime>(app: &AppHandle<R>) {
             let Some(path) = to_pathbuf(selected) else {
                 return;
             };
+            if let Some(access) = handle.try_state::<crate::commands::image_access::ImageAccess>() {
+                access.authorize_document(&path.to_string_lossy());
+            }
             let preferred_eol = if cfg!(windows) { "crlf" } else { "lf" };
             match crate::commands::markdown::load_markdown(
                 &path.to_string_lossy(),

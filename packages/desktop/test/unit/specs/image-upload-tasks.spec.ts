@@ -282,6 +282,97 @@ describe('image upload task state', () => {
     )
   })
 
+  it('skips a residual task whose image is no longer in the Markdown', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-removed'),
+      localSrc: '/old/docs/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      docPathname: '/old/docs/note.md'
+    })
+    task.status = 'uploading'
+
+    const result = await materializePendingImageLocalsForSave(
+      'tab-a',
+      '# no image anymore\n',
+      '/new/docs/note.md'
+    )
+
+    expect(result).toBe('# no image anymore\n')
+    expect(saveAsCopy).not.toHaveBeenCalled()
+  })
+
+  it('still saves when the pending attachment was deleted', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-deleted'),
+      localSrc: '/old/docs/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      docPathname: '/old/docs/note.md'
+    })
+    task.status = 'uploading'
+    const w = window as unknown as {
+      fileUtils: {
+        ensureDir: (path: string) => Promise<void>
+        pathExists: (path: string) => Promise<boolean>
+        copy: (src: string, dest: string) => Promise<void>
+        readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
+      }
+    }
+    w.fileUtils = {
+      ...w.fileUtils,
+      readFile: async() => {
+        throw new Error('missing attachment')
+      }
+    }
+
+    const result = await materializePendingImageLocalsForSave(
+      'tab-a',
+      '![loading-deleted](data:image/png;base64,AAAA)\n',
+      '/new/docs/note.md'
+    )
+
+    expect(result).toBe('![](/old/docs/assets/image.png)\n')
+  })
+
+  it('does not replace a marker inside a backtick span that crosses lines', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-span') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '`example',
+      '![loading-span](data:image/png;base64,AAAA)',
+      '`',
+      '![loading-span](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '`example',
+      '![loading-span](data:image/png;base64,AAAA)',
+      '`',
+      '![](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
+  })
+
+  it('replaces a real image legally indented under a numbered list item', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-list-image') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '1. item',
+      '    ![loading-list-image](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '1. item',
+      '    ![](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
+  })
+
   it('does not replace a marker inside an HTML comment', () => {
     const task = createImageUploadTask({ ...taskInput('loading-comment') })
     task.status = 'ready'

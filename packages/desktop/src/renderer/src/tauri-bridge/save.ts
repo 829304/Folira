@@ -256,10 +256,11 @@ const saveDocumentNow = async(
   dispatchLocal: DispatchLocal,
   forceDialog = false
 ): Promise<string | null> => {
-  const { id, pathname, markdown: rawMarkdown, options } = file
+  const { id, pathname, options } = file
+  let { markdown: rawMarkdown } = file
   const needsConversion = !isUtf8Encoding(options?.encoding)
-  const startRevision = options?.revision ?? currentDocumentRevision(id)
-  const startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)
+  let startRevision = options?.revision ?? currentDocumentRevision(id)
+  let startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)
   // A queued request superseded by a newer save path/encoding is simply stale;
   // do not mark the already-saved tab dirty with a failure notification.
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
@@ -298,6 +299,20 @@ const saveDocumentNow = async(
     if (!filePath) return null
   }
 
+  // Save As can keep its dialog open long enough for an upload to finish and
+  // bump the tab revision. Read the live snapshot and revision together after
+  // the target path is known; an old snapshot must not win the race.
+  if (!overwrite || filePath !== pathname) {
+    const liveMarkdown = (window as unknown as {
+      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+    }).__FOLIRA_GET_TAB_MARKDOWN__?.(id)
+    if (typeof liveMarkdown === 'string') {
+      rawMarkdown = liveMarkdown
+      startRevision = currentDocumentRevision(id)
+      startStateRevision = currentDocumentStateRevision(id)
+    }
+  }
+
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
   if (!isDocumentRevisionCurrent(id, startRevision)) {
     dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
@@ -322,17 +337,9 @@ const saveDocumentNow = async(
     : options
 
   // A background tab with an upload still waiting has no mounted Muya target
-  // to receive the finished local copy. The dialog may have taken long enough
-  // for the upload to finish, so read the tab's live Markdown rather than the
-  // snapshot captured when the request was built.
-  const liveMarkdown = (window as unknown as {
-    __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
-  }).__FOLIRA_GET_TAB_MARKDOWN__?.(id)
-  const markdown = await materializePendingImageLocalsForSave(
-    id,
-    typeof liveMarkdown === 'string' ? liveMarkdown : rawMarkdown,
-    filePath
-  )
+  // to receive the finished local copy. Materialize against the snapshot whose
+  // revision was just verified above.
+  const markdown = await materializePendingImageLocalsForSave(id, rawMarkdown, filePath)
 
   try {
     await writeMarkdownFile(filePath, markdown, writeOptions)

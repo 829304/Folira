@@ -525,6 +525,38 @@ describe('saving a document', () => {
     delete getter.__FOLIRA_GET_TAB_MARKDOWN__
   })
 
+  it('accepts the upload revision bump that happens while Save As is open', async() => {
+    const { saveDocument, noteDocumentRevision, noteDocumentStateRevision } = await load()
+    const dispatch = vi.fn()
+    noteDocumentStateRevision('t1', 0)
+    noteDocumentRevision('t1', 0)
+    savePath = '/docs/new.md'
+    const getter = window as unknown as {
+      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+    }
+    getter.__FOLIRA_GET_TAB_MARKDOWN__ = (id: string) => {
+      noteDocumentStateRevision(id, 1)
+      noteDocumentRevision(id, 2)
+      return '![done](https://cdn.example.com/image.png)\n'
+    }
+
+    await saveDocument(
+      {
+        id: 't1',
+        filename: 'old.md',
+        pathname: '/docs/old.md',
+        markdown: '![loading](data:image/png;base64,AAAA)\n',
+        options: { revision: 0, stateRevision: 0 }
+      },
+      dispatch,
+      true
+    )
+
+    expect(asText(written().bytes)).toBe('![done](https://cdn.example.com/image.png)\n')
+    expect(dispatch.mock.calls).not.toContainEqual(['mt::tab-save-failure', expect.anything()])
+    delete getter.__FOLIRA_GET_TAB_MARKDOWN__
+  })
+
   it('adopts the path chosen for an untitled document', async() => {
     const { saveDocument } = await load()
     const dispatch = vi.fn()

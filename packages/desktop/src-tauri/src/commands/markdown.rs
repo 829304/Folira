@@ -238,7 +238,11 @@ pub fn read_markdown_file(
     auto_normalize_line_endings: Option<bool>,
 ) -> Result<MarkdownDocument, String> {
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.record_open_file(&path);
+        // Only a document that a native picker/menu/session/CLI already
+        // authorized may extend the image allowlist; a direct IPC read does not.
+        if access.is_native_document(&path) {
+            access.record_open_file(&path);
+        }
     }
     load_markdown(
         &path,

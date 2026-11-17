@@ -1,3 +1,7 @@
+import { unified } from 'unified'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+
 import { allowLocalImageCopy } from '@/tauri-bridge/image-access'
 import { getHash } from '@/util/fileSystem'
 import type { UploadImagePreferences } from '@/util/fileSystem'
@@ -116,216 +120,61 @@ const encodeImageDestination = (src: string): string => {
 const escapeMarkdownAlt = (alt: string): string =>
   alt.replace(/([\\[\]])/g, '\\$1').replace(/\r?\n/g, ' ')
 
-/** End index of blockquote/list container prefixes at the start of a line. */
-const containerPrefixEnd = (line: string): number => {
-  let index = 0
-  let indent = 0
-  while (index < line.length && indent < 3 && line[index] === ' ') {
-    index += 1
-    indent += 1
-  }
-  for (;;) {
-    const before = index
-    if (line[index] === '>') {
-      index += 1
-      if (line[index] === ' ') index += 1
-      indent = 0
-      while (index < line.length && indent < 3 && line[index] === ' ') {
-        index += 1
-        indent += 1
-      }
-      if (index !== before) continue
-    }
-    const marker = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+)/.exec(line.slice(index))
-    if (marker) {
-      index += marker[0].length
-      indent = 0
-      continue
-    }
-    return index
+const escapeMarkdownTitle = (title: string): string =>
+  title.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ')
+
+interface MdNode {
+  type?: string
+  alt?: string | null
+  title?: string | null
+  children?: MdNode[]
+  position?: {
+    start?: { offset?: number }
+    end?: { offset?: number }
   }
 }
 
-/** Ranges whose text must never be treated as an inline image. */
-const buildProtectedRanges = (markdown: string): Array<[number, number]> => {
-  const ranges: Array<[number, number]> = []
-  for (const match of markdown.matchAll(/<!--[\s\S]*?-->/g)) {
-    if (match.index !== undefined) ranges.push([match.index, match.index + match[0].length])
+const markdownParser = unified().use(remarkParse).use(remarkGfm)
+
+const findTargetImage = (node: MdNode, targetId: string): MdNode | null => {
+  if (node.type === 'image' && node.alt === targetId) return node
+  if (!node.children) return null
+  for (const child of node.children) {
+    const found = findTargetImage(child, targetId)
+    if (found) return found
   }
-  const lines = markdown.split('\n')
-  let lineStart = 0
-  let fence: { char: string; length: number } | null = null
-  for (const line of lines) {
-    const lineEnd = lineStart + line.length
-    if (fence) {
-      ranges.push([lineStart, lineEnd])
-      const close = new RegExp(`^\\s{0,3}${fence.char}{${fence.length},}\\s*$`)
-      if (close.test(line.slice(containerPrefixEnd(line)))) fence = null
-      lineStart = lineEnd + 1
-      continue
-    }
-    // Four-space indentation is code, not a fence, even when it happens to
-    // begin with backticks.
-    if (/^ {4}/.test(line)) {
-      ranges.push([lineStart, lineEnd])
-      lineStart = lineEnd + 1
-      continue
-    }
-    const content = line.slice(containerPrefixEnd(line))
-    const open = /^\s{0,3}(`{3,}|~{3,})/.exec(content)
-    if (open) {
-      ranges.push([lineStart, lineEnd])
-      fence = { char: open[1][0], length: open[1].length }
-    }
-    lineStart = lineEnd + 1
-  }
-  return ranges
+  return null
 }
 
-interface ParsedImage {
-  alt: string
-  /** Original whitespace + title between the destination and the closing `)`. */
-  titleSuffix: string
-  end: number
-}
-
-/** Parse one inline image at `start`; returns null for anything else. */
-const parseImageAt = (line: string, start: number): ParsedImage | null => {
-  if (!line.startsWith('![', start)) return null
-  let cursor = start + 2
-  let alt = ''
-  while (cursor < line.length) {
-    const char = line[cursor]
-    if (char === '\\' && cursor + 1 < line.length) {
-      alt += line[cursor + 1]
-      cursor += 2
-      continue
-    }
-    if (char === ']') break
-    alt += char
-    cursor += 1
-  }
-  if (line[cursor] !== ']' || line[cursor + 1] !== '(') return null
-  cursor += 2
-
-  let destEnd = cursor
-  if (line[cursor] === '<') {
-    const closeAngle = line.indexOf('>', cursor + 1)
-    if (closeAngle < 0) return null
-    destEnd = closeAngle + 1
-  } else {
-    let depth = 0
-    while (cursor < line.length) {
-      const char = line[cursor]
-      if (char === '\\' && cursor + 1 < line.length) {
-        cursor += 2
-        continue
-      }
-      if (char === '(') depth += 1
-      if (char === ')') {
-        if (depth === 0) break
-        depth -= 1
-      }
-      if ((char === ' ' || char === '\t') && depth === 0) break
-      cursor += 1
-    }
-    destEnd = cursor
-  }
-
-  let titleEnd = destEnd
-  while (line[titleEnd] === ' ' || line[titleEnd] === '\t') titleEnd += 1
-  let close = titleEnd
-  const quote = line[titleEnd]
-  if (quote === '"' || quote === "'") {
-    let index = titleEnd + 1
-    while (index < line.length) {
-      if (line[index] === '\\') index += 2
-      else if (line[index] === quote) {
-        index += 1
-        break
-      } else index += 1
-    }
-    close = index
-  } else if (quote === '(') {
-    let depth = 1
-    let index = titleEnd + 1
-    while (index < line.length && depth > 0) {
-      if (line[index] === '\\') index += 2
-      else {
-        if (line[index] === '(') depth += 1
-        if (line[index] === ')') depth -= 1
-        index += 1
-      }
-    }
-    close = index
-  }
-  while (line[close] === ' ' || line[close] === '\t') close += 1
-  if (line[close] !== ')') return null
-
-  return {
-    alt,
-    titleSuffix: line.slice(destEnd, close),
-    end: close + 1
-  }
-}
-
-/** Replace the real inline image whose alt is `targetId`, leaving code intact. */
+/**
+ * Replace the real inline image whose alt is `targetId`.
+ *
+ * The AST carries absolute source offsets, so fenced/indented code, inline
+ * code (including backtick spans that cross lines), HTML comments, list
+ * indentation and escaped syntax cannot be mistaken for an image. We replace
+ * only that node's source range and leave every other byte alone.
+ */
 const replaceTargetImage = (
   markdown: string,
   targetId: string,
   src: string,
   alt: string
 ): string => {
-  const protectedRanges = buildProtectedRanges(markdown)
-  const lines = markdown.split('\n')
-  let lineStart = 0
-  for (const line of lines) {
-    let cursor = 0
-    while (cursor < line.length) {
-      if (line[cursor] === '`') {
-        let run = 1
-        while (line[cursor + run] === '`') run += 1
-        const close = line.indexOf('`'.repeat(run), cursor + run)
-        cursor = close >= 0 ? close + run : cursor + run
-        continue
-      }
-      if (line.startsWith('![', cursor)) {
-        const image = parseImageAt(line, cursor)
-        if (image) {
-          if (image.alt === targetId) {
-            const absStart = lineStart + cursor
-            const absEnd = absStart + image.end - cursor
-            const inside = protectedRanges.some(([rangeStart, rangeEnd]) =>
-              absStart < rangeEnd && absEnd > rangeStart
-            )
-            let backslashes = 0
-            for (let index = absStart - 1; index >= 0 && markdown[index] === '\\'; index -= 1) {
-              backslashes += 1
-            }
-            if (!inside && backslashes % 2 === 0) {
-              const replacement = `![${escapeMarkdownAlt(alt)}](${encodeImageDestination(src)}${image.titleSuffix})`
-              return `${markdown.slice(0, absStart)}${replacement}${markdown.slice(absEnd)}`
-            }
-          }
-          cursor = image.end
-          continue
-        }
-      }
-      cursor += 1
-    }
-    lineStart += line.length + 1
+  let tree: MdNode
+  try {
+    tree = markdownParser.parse(markdown) as unknown as MdNode
+  } catch {
+    return markdown
   }
-  return markdown
+  const image = findTargetImage(tree, targetId)
+  const start = image?.position?.start?.offset
+  const end = image?.position?.end?.offset
+  if (typeof start !== 'number' || typeof end !== 'number' || end <= start) return markdown
+  const title = image?.title ? ` "${escapeMarkdownTitle(image.title)}"` : ''
+  const replacement = `![${escapeMarkdownAlt(alt)}](${encodeImageDestination(src)}${title})`
+  return `${markdown.slice(0, start)}${replacement}${markdown.slice(end)}`
 }
 
-/**
- * Replace a pending target's current src with its finished local copy for a
- * save serialization. This is deliberately a serialization transform, not a
- * live-document edit: a background tab with no mounted engine cannot apply a
- * block edit, but its saved Markdown must not contain a multi-megabyte data URL
- * when the attachment already exists. Only a real inline image with the target
- * alt is touched; fenced/inline code and other image titles stay untouched.
- */
 const taskSource = (task: ImageUploadTask): string | null => {
   if (task.status === 'ready') return task.finalSrc ?? task.localSrc
   if (
@@ -364,29 +213,33 @@ export const materializePendingImageLocalsForSave = async(
   const targetDir = window.path.dirname(targetPathname)
   let result = markdown
   for (const task of pending) {
+    // The upload may have finished and the image been deleted from the live
+    // document while the Save As dialog was open. Do not touch or read an
+    // attachment that the body no longer references.
+    if (!markdown.includes(`![${task.targetId}]`)) continue
     let src = taskSource(task)
     if (!src) continue
     if (task.status !== 'ready' && task.localSrc) {
       const oldDir = task.docPathname ? window.path.dirname(task.docPathname) : null
       if (!oldDir || window.path.resolve(oldDir) !== window.path.resolve(targetDir)) {
-        // Content-addressed name: an existing same-named file with different
-        // bytes is never silently reused, and identical bytes deduplicate.
-        const rawBytes = await window.fileUtils.readFile(task.localSrc) as unknown
-        const bytes = rawBytes instanceof Uint8Array
-          ? rawBytes
-          : rawBytes instanceof ArrayBuffer
-            ? new Uint8Array(rawBytes)
-            : Uint8Array.from(rawBytes as number[])
-        const hash = await getHash(bytes, 'binary', 'sha1')
-        const baseDir = task.localMarkdownSrc &&
-          !window.path.isAbsolute(task.localMarkdownSrc) &&
-          !task.localMarkdownSrc.startsWith('..')
-          ? window.path.dirname(task.localMarkdownSrc)
-          : 'assets'
-        const fileName = `${hash}-${window.path.basename(task.localSrc)}`
-        const relativeCandidate = baseDir && baseDir !== '.' ? window.path.join(baseDir, fileName) : fileName
-        const targetFile = window.path.join(targetDir, relativeCandidate)
         try {
+          // Content-addressed name: an existing same-named file with different
+          // bytes is never silently reused, and identical bytes deduplicate.
+          const rawBytes = await window.fileUtils.readFile(task.localSrc) as unknown
+          const bytes = rawBytes instanceof Uint8Array
+            ? rawBytes
+            : rawBytes instanceof ArrayBuffer
+              ? new Uint8Array(rawBytes)
+              : Uint8Array.from(rawBytes as number[])
+          const hash = await getHash(bytes, 'binary', 'sha1')
+          const baseDir = task.localMarkdownSrc &&
+            !window.path.isAbsolute(task.localMarkdownSrc) &&
+            !task.localMarkdownSrc.startsWith('..')
+            ? window.path.dirname(task.localMarkdownSrc)
+            : 'assets'
+          const fileName = `${hash}-${window.path.basename(task.localSrc)}`
+          const relativeCandidate = baseDir && baseDir !== '.' ? window.path.join(baseDir, fileName) : fileName
+          const targetFile = window.path.join(targetDir, relativeCandidate)
           await window.fileUtils.ensureDir(window.path.dirname(targetFile))
           if (!(await window.fileUtils.pathExists(targetFile))) {
             await window.fileUtils.copy(task.localSrc, targetFile)

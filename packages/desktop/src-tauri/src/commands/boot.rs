@@ -72,12 +72,22 @@ pub fn queue_open_files(paths: Vec<String>) {
 
 /// Hand the queued files to the caller and clear them. Draining rather than
 /// peeking keeps a burst idempotent: whoever pulls gets each path exactly once.
-#[tauri::command]
-pub fn take_pending_open_files() -> Vec<String> {
+fn drain_pending_open_files() -> Vec<String> {
     pending_open()
         .lock()
         .map(|mut pending| std::mem::take(&mut *pending))
         .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn take_pending_open_files(app: tauri::AppHandle) -> Vec<String> {
+    let paths = drain_pending_open_files();
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        for path in &paths {
+            access.authorize_document(path);
+        }
+    }
+    paths
 }
 
 /// The files this process was started with, handed out once.
@@ -261,6 +271,11 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
             // document cannot block the first usable frame. Handed out once, so
             // a rebuilt editor does not reopen this launch's files.
             let paths = initial_paths_from_args();
+            if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+                for path in &paths {
+                    access.authorize_document(path);
+                }
+            }
             crate::startup::trace("boot_info: initial paths collected");
             paths
         } else {
@@ -348,15 +363,15 @@ mod tests {
         queue_open_files(vec!["b.md".to_string(), "c.md".to_string()]);
 
         // Repeats are the caller's request, not a duplicate to collapse.
-        let first = take_pending_open_files();
+        let first = drain_pending_open_files();
         assert_eq!(first, vec!["a.md", "b.md", "a.md", "b.md", "c.md"]);
-        assert!(take_pending_open_files().is_empty());
+        assert!(drain_pending_open_files().is_empty());
         queue_open_files(Vec::new());
-        assert!(take_pending_open_files().is_empty());
+        assert!(drain_pending_open_files().is_empty());
         // A later launch may legitimately ask to reopen a previously delivered path.
         queue_open_files(vec!["a.md".to_string(), "d.md".to_string()]);
-        assert_eq!(take_pending_open_files(), vec!["a.md", "d.md"]);
-        assert!(take_pending_open_files().is_empty());
+        assert_eq!(drain_pending_open_files(), vec!["a.md", "d.md"]);
+        assert!(drain_pending_open_files().is_empty());
     }
 
     #[test]
