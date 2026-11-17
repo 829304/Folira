@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use serde_json::json;
-use tauri::{AppHandle, Emitter, Runtime};
+use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
 /// Desktop file dialogs always return a real filesystem path (the `Url` variant
@@ -113,6 +113,9 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>) {
         let Some(path) = to_pathbuf(selected) else {
             return;
         };
+        if let Some(access) = handle.try_state::<crate::commands::image_access::ImageAccess>() {
+            access.record_project(Some(&path.to_string_lossy()));
+        }
         emit(&handle, "mt::open-directory", json!(path.to_string_lossy()));
     });
 }

@@ -945,6 +945,9 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
+  // Authorize the project remembered in the session snapshot before restored
+  // tabs request their local images.
+  fire(invoke('image_access_restore_session_project'))
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(

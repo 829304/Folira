@@ -166,10 +166,11 @@ describe('opening a project folder', () => {
   it('a cancelled folder picker keeps the current project intact', async() => {
     const bridge = await project()
     const dispatch = vi.fn()
+    invoke.mockResolvedValueOnce(null)
     await bridge.askForOpenProject(dispatch)
-    expect(open).toHaveBeenCalledExactlyOnceWith({ directory: true })
+    expect(invoke).toHaveBeenCalledWith('pick_project_folder')
+    expect(open).not.toHaveBeenCalled()
     expect(dispatch).not.toHaveBeenCalled()
-    expect(invoke).not.toHaveBeenCalled()
   })
 })
 

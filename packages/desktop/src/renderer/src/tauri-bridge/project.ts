@@ -10,7 +10,6 @@
 // upstream did with minimatch's `matchBase` (see src-tauri/src/commands/glob.rs).
 
 import { invoke } from '@tauri-apps/api/core'
-import { open as showOpenDialog } from '@tauri-apps/plugin-dialog'
 
 import { getStoredPreference } from './preferences'
 import { notifyFailure, pathAndReason } from './notify'
@@ -40,7 +39,7 @@ interface ProjectEntry {
  * off this function so both entry points populate the tree the same way.
  */
 export const askForOpenProject = async(dispatchLocal: DispatchLocal): Promise<void> => {
-  const selected = await showOpenDialog({ directory: true })
+  const selected = await invoke<string | null>('pick_project_folder')
   if (typeof selected !== 'string') return
   dispatchLocal('mt::open-directory', [selected])
 }

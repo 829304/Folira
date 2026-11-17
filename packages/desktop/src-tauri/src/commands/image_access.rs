@@ -14,6 +14,7 @@ use super::paths::is_image_path;
 
 #[derive(Default)]
 struct ImageAccessState {
+    open_files: HashSet<PathBuf>,
     open_roots: Vec<PathBuf>,
     project_roots: Vec<PathBuf>,
     config_roots: Vec<PathBuf>,
@@ -47,41 +48,50 @@ fn is_markdown_file(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn roots_for_files(files: &[String]) -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for file in files {
-        let Ok(canonical) = std::fs::canonicalize(file) else {
-            continue;
-        };
-        if !is_markdown_file(&canonical) {
-            continue;
-        }
-        if let Some(parent) = canonical.parent().and_then(canonical_dir) {
-            if !roots.contains(&parent) {
-                roots.push(parent);
+impl ImageAccess {
+    /// Replace the watched tab set with the documents that were actually read.
+    /// A caller cannot nominate a new directory here: only files previously
+    /// recorded by `record_open_file` survive the filter.
+    pub fn record_open_files(&self, files: &[String]) {
+        let mut next_files = HashSet::new();
+        let mut next_roots = Vec::new();
+        if let Ok(state) = self.state.read() {
+            for file in files {
+                let Ok(canonical) = std::fs::canonicalize(file) else {
+                    continue;
+                };
+                if !state.open_files.contains(&canonical) {
+                    continue;
+                }
+                if let Some(parent) = canonical.parent().and_then(canonical_dir) {
+                    if !next_roots.contains(&parent) {
+                        next_roots.push(parent);
+                    }
+                }
+                next_files.insert(canonical);
             }
         }
-    }
-    roots
-}
-
-impl ImageAccess {
-    /// Replace the open-document roots with the current tab set.
-    pub fn record_open_files(&self, files: &[String]) {
-        let next = roots_for_files(files);
         if let Ok(mut state) = self.state.write() {
-            state.open_roots = next;
+            state.open_files = next_files;
+            state.open_roots = next_roots;
         }
     }
 
-    /// Record one document opened before the debounced watcher catches up.
+    /// Record one document actually read from disk.
     pub fn record_open_file(&self, file: &str) {
-        let roots = roots_for_files(std::slice::from_ref(&file.to_string()));
+        let Ok(canonical) = std::fs::canonicalize(file) else {
+            return;
+        };
+        if !is_markdown_file(&canonical) {
+            return;
+        }
+        let Some(parent) = canonical.parent().and_then(canonical_dir) else {
+            return;
+        };
         if let Ok(mut state) = self.state.write() {
-            for root in roots {
-                if !state.open_roots.contains(&root) {
-                    state.open_roots.push(root);
-                }
+            state.open_files.insert(canonical);
+            if !state.open_roots.contains(&parent) {
+                state.open_roots.push(parent);
             }
         }
     }
@@ -118,6 +128,7 @@ impl ImageAccess {
 
     pub fn clear_open_files(&self) {
         if let Ok(mut state) = self.state.write() {
+            state.open_files.clear();
             state.open_roots.clear();
         }
     }
@@ -275,6 +286,35 @@ pub fn image_access_allow_local_copy(
     Ok(())
 }
 
+/// Native project folder dialog: the selection authorizes the project tree.
+#[tauri::command]
+pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let folder = app.dialog().file().blocking_pick_folder()?;
+    let path = folder.into_path().ok()?;
+    app.state::<ImageAccess>().record_project(Some(&path.to_string_lossy()));
+    Some(path.to_string_lossy().into_owned())
+}
+
+/// Re-authorize the project recorded in the app's own session snapshot.
+#[tauri::command]
+pub fn image_access_restore_session_project(app: AppHandle) -> Result<(), String> {
+    let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
+        return Ok(());
+    };
+    let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) else {
+        return Ok(());
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Ok(());
+    };
+    if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
+        app.state::<ImageAccess>().record_project(Some(project));
+    }
+    Ok(())
+}
+
 /// Native Save As: the dialog selection authorizes its own directory.
 #[tauri::command]
 pub async fn pick_save_path(
@@ -410,7 +450,7 @@ mod tests {
         fs::write(&image, [1u8]).unwrap();
 
         let access = ImageAccess::default();
-        access.record_open_files(&[document.to_string_lossy().into_owned()]);
+        access.record_open_file(document.to_string_lossy().as_ref());
         assert!(access.allows(&image));
         assert!(access.allowed_upload_path(&image).is_some());
         let _ = fs::remove_dir_all(dir);
@@ -445,6 +485,26 @@ mod tests {
         assert!(access.allows(&image));
         access.record_project(None);
         assert!(!access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn watch_open_files_cannot_nominate_unread_documents() {
+        let dir = scratch("watch-unread");
+        let document = dir.join("docs").join("note.md");
+        let image = dir.join("docs").join("assets").join("image.png");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&document, b"# note").unwrap();
+        fs::write(&image, [1u8]).unwrap();
+
+        let access = ImageAccess::default();
+        // A direct watch call for a document Rust never read grants nothing.
+        access.record_open_files(&[document.to_string_lossy().into_owned()]);
+        assert!(!access.allows(&image));
+
+        access.record_open_file(document.to_string_lossy().as_ref());
+        access.record_open_files(&[document.to_string_lossy().into_owned()]);
+        assert!(access.allows(&image));
         let _ = fs::remove_dir_all(dir);
     }
 

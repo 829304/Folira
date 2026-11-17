@@ -203,9 +203,6 @@ pub fn watch_project(
     if !root.is_dir() {
         return Err(format!("Not a directory: {path}"));
     }
-    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.record_project(Some(&path));
-    }
 
     *tree_exclusions().lock().map_err(|e| e.to_string())? = glob::compile(&exclusions);
 
