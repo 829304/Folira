@@ -355,28 +355,40 @@ pub fn image_access_restore_session_project(app: AppHandle) -> Result<(), String
     let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
         return Ok(());
     };
-    // A fresh install has no session file; the startup-folder preference is
-    // still a Rust-read setting and must be authorized.
-    if let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) {
-        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) {
-            if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
-                app.state::<ImageAccess>().record_project(Some(project));
-            }
-            if let Some(tabs) = value.get("tabs").and_then(|value| value.as_array()) {
-                for tab in tabs.iter().filter_map(|tab| tab.as_str()) {
-                    app.state::<ImageAccess>().authorize_document(tab);
+    let preferences = std::fs::read_to_string(data.preferences())
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+    let start_up = preferences
+        .as_ref()
+        .and_then(|value| value.get("startUpAction"))
+        .and_then(|value| value.as_str())
+        .unwrap_or("restoreAll");
+    // Mirror resolveStartupPlan in the renderer: the session decides the
+    // project for restore/open-last-folder, `folder` uses the configured
+    // default, and `blank` selects neither.
+    let use_session_project = matches!(start_up, "restoreAll" | "openLastFolder" | "lastSession");
+    if use_session_project {
+        if let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) {
+                if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
+                    app.state::<ImageAccess>().record_project(Some(project));
+                }
+                if start_up == "restoreAll" {
+                    if let Some(tabs) = value.get("tabs").and_then(|value| value.as_array()) {
+                        for tab in tabs.iter().filter_map(|tab| tab.as_str()) {
+                            app.state::<ImageAccess>().authorize_document(tab);
+                        }
+                    }
                 }
             }
         }
-    }
-    if let Ok(preferences) = std::fs::read_to_string(data.preferences()) {
-        if let Ok(preferences) = serde_json::from_str::<serde_json::Value>(&preferences) {
-            if let Some(directory) = preferences
-                .get("defaultDirectoryToOpen")
-                .and_then(|value| value.as_str())
-            {
-                app.state::<ImageAccess>().record_project(Some(directory));
-            }
+    } else if start_up == "folder" {
+        if let Some(directory) = preferences
+            .as_ref()
+            .and_then(|value| value.get("defaultDirectoryToOpen"))
+            .and_then(|value| value.as_str())
+        {
+            app.state::<ImageAccess>().record_project(Some(directory));
         }
     }
     Ok(())
