@@ -312,6 +312,18 @@ pub fn image_access_restore_session_project(app: AppHandle) -> Result<(), String
     if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
         app.state::<ImageAccess>().record_project(Some(project));
     }
+    // `Startup: folder` uses the persisted default directory without a native
+    // picker; it is still a Rust-read preference, not a renderer argument.
+    if let Ok(preferences) = std::fs::read_to_string(data.preferences()) {
+        if let Ok(preferences) = serde_json::from_str::<serde_json::Value>(&preferences) {
+            if let Some(directory) = preferences
+                .get("defaultDirectory")
+                .and_then(|value| value.as_str())
+            {
+                app.state::<ImageAccess>().record_project(Some(directory));
+            }
+        }
+    }
     Ok(())
 }
 
