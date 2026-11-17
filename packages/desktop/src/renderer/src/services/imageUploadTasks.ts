@@ -1,6 +1,5 @@
-import { lexer } from 'marked'
-
 import { allowLocalImageCopy } from '@/tauri-bridge/image-access'
+import { getHash } from '@/util/fileSystem'
 import type { UploadImagePreferences } from '@/util/fileSystem'
 
 export type ImageUploadStatus =
@@ -105,15 +104,6 @@ export const cancelImageUploadTasksForTab = (tabId: string): void => {
   for (const task of imageUploadTasksForTab(tabId)) cancelImageUploadTask(task)
 }
 
-interface LexedToken {
-  type?: string
-  raw?: string
-  text?: string
-  title?: string | null
-  tokens?: LexedToken[]
-  items?: LexedToken[]
-}
-
 const encodeImageDestination = (src: string): string => {
   const destination = /^[a-z][a-z0-9+.-]*:\/\//i.test(src) ? src : src.replace(/#/g, '%23')
   return destination
@@ -126,80 +116,204 @@ const encodeImageDestination = (src: string): string => {
 const escapeMarkdownAlt = (alt: string): string =>
   alt.replace(/([\\[\]])/g, '\\$1').replace(/\r?\n/g, ' ')
 
-const escapeMarkdownTitle = (title: string): string =>
-  title.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ')
+/** End index of blockquote/list container prefixes at the start of a line. */
+const containerPrefixEnd = (line: string): number => {
+  let index = 0
+  let indent = 0
+  while (index < line.length && indent < 3 && line[index] === ' ') {
+    index += 1
+    indent += 1
+  }
+  for (;;) {
+    const before = index
+    if (line[index] === '>') {
+      index += 1
+      if (line[index] === ' ') index += 1
+      indent = 0
+      while (index < line.length && indent < 3 && line[index] === ' ') {
+        index += 1
+        indent += 1
+      }
+      if (index !== before) continue
+    }
+    const marker = /^(?:[-+*]|\d{1,9}[.)])(?:[ \t]+)/.exec(line.slice(index))
+    if (marker) {
+      index += marker[0].length
+      indent = 0
+      continue
+    }
+    return index
+  }
+}
 
-/**
- * Find the real inline image carrying `targetId` using marked's token tree.
- *
- * A token walk is what distinguishes an image from the same text inside a
- * fenced block, a list-contained fence, an inline code span, or a backslash
- * escaped `\![...]`. The token raw is then located outside those protected
- * ranges so the replacement changes the source and nothing else.
- */
+/** Ranges whose text must never be treated as an inline image. */
+const buildProtectedRanges = (markdown: string): Array<[number, number]> => {
+  const ranges: Array<[number, number]> = []
+  for (const match of markdown.matchAll(/<!--[\s\S]*?-->/g)) {
+    if (match.index !== undefined) ranges.push([match.index, match.index + match[0].length])
+  }
+  const lines = markdown.split('\n')
+  let lineStart = 0
+  let fence: { char: string; length: number } | null = null
+  for (const line of lines) {
+    const lineEnd = lineStart + line.length
+    if (fence) {
+      ranges.push([lineStart, lineEnd])
+      const close = new RegExp(`^\\s{0,3}${fence.char}{${fence.length},}\\s*$`)
+      if (close.test(line.slice(containerPrefixEnd(line)))) fence = null
+      lineStart = lineEnd + 1
+      continue
+    }
+    // Four-space indentation is code, not a fence, even when it happens to
+    // begin with backticks.
+    if (/^ {4}/.test(line)) {
+      ranges.push([lineStart, lineEnd])
+      lineStart = lineEnd + 1
+      continue
+    }
+    const content = line.slice(containerPrefixEnd(line))
+    const open = /^\s{0,3}(`{3,}|~{3,})/.exec(content)
+    if (open) {
+      ranges.push([lineStart, lineEnd])
+      fence = { char: open[1][0], length: open[1].length }
+    }
+    lineStart = lineEnd + 1
+  }
+  return ranges
+}
+
+interface ParsedImage {
+  alt: string
+  /** Original whitespace + title between the destination and the closing `)`. */
+  titleSuffix: string
+  end: number
+}
+
+/** Parse one inline image at `start`; returns null for anything else. */
+const parseImageAt = (line: string, start: number): ParsedImage | null => {
+  if (!line.startsWith('![', start)) return null
+  let cursor = start + 2
+  let alt = ''
+  while (cursor < line.length) {
+    const char = line[cursor]
+    if (char === '\\' && cursor + 1 < line.length) {
+      alt += line[cursor + 1]
+      cursor += 2
+      continue
+    }
+    if (char === ']') break
+    alt += char
+    cursor += 1
+  }
+  if (line[cursor] !== ']' || line[cursor + 1] !== '(') return null
+  cursor += 2
+
+  let destEnd = cursor
+  if (line[cursor] === '<') {
+    const closeAngle = line.indexOf('>', cursor + 1)
+    if (closeAngle < 0) return null
+    destEnd = closeAngle + 1
+  } else {
+    let depth = 0
+    while (cursor < line.length) {
+      const char = line[cursor]
+      if (char === '\\' && cursor + 1 < line.length) {
+        cursor += 2
+        continue
+      }
+      if (char === '(') depth += 1
+      if (char === ')') {
+        if (depth === 0) break
+        depth -= 1
+      }
+      if ((char === ' ' || char === '\t') && depth === 0) break
+      cursor += 1
+    }
+    destEnd = cursor
+  }
+
+  let titleEnd = destEnd
+  while (line[titleEnd] === ' ' || line[titleEnd] === '\t') titleEnd += 1
+  let close = titleEnd
+  const quote = line[titleEnd]
+  if (quote === '"' || quote === "'") {
+    let index = titleEnd + 1
+    while (index < line.length) {
+      if (line[index] === '\\') index += 2
+      else if (line[index] === quote) {
+        index += 1
+        break
+      } else index += 1
+    }
+    close = index
+  } else if (quote === '(') {
+    let depth = 1
+    let index = titleEnd + 1
+    while (index < line.length && depth > 0) {
+      if (line[index] === '\\') index += 2
+      else {
+        if (line[index] === '(') depth += 1
+        if (line[index] === ')') depth -= 1
+        index += 1
+      }
+    }
+    close = index
+  }
+  while (line[close] === ' ' || line[close] === '\t') close += 1
+  if (line[close] !== ')') return null
+
+  return {
+    alt,
+    titleSuffix: line.slice(destEnd, close),
+    end: close + 1
+  }
+}
+
+/** Replace the real inline image whose alt is `targetId`, leaving code intact. */
 const replaceTargetImage = (
   markdown: string,
   targetId: string,
   src: string,
   alt: string
 ): string => {
-  let tokens: LexedToken[]
-  try {
-    tokens = lexer(markdown, { gfm: true }) as unknown as LexedToken[]
-  } catch {
-    return markdown
-  }
-
-  const protectedRanges: Array<[number, number]> = []
-  const images: Array<{ raw: string; alt: string; title: string | null }> = []
-  const protect = (raw: string): void => {
-    if (!raw) return
-    let from = 0
-    while (from <= markdown.length) {
-      const start = markdown.indexOf(raw, from)
-      if (start < 0) break
-      protectedRanges.push([start, start + raw.length])
-      from = start + 1
-    }
-  }
-  const walk = (nodes: LexedToken[]): void => {
-    for (const token of nodes) {
-      if (token.type === 'code' || token.type === 'codespan') protect(token.raw ?? '')
-      if (token.type === 'image') {
-        images.push({
-          raw: token.raw ?? '',
-          alt: token.text ?? '',
-          title: typeof token.title === 'string' ? token.title : null
-        })
+  const protectedRanges = buildProtectedRanges(markdown)
+  const lines = markdown.split('\n')
+  let lineStart = 0
+  for (const line of lines) {
+    let cursor = 0
+    while (cursor < line.length) {
+      if (line[cursor] === '`') {
+        let run = 1
+        while (line[cursor + run] === '`') run += 1
+        const close = line.indexOf('`'.repeat(run), cursor + run)
+        cursor = close >= 0 ? close + run : cursor + run
+        continue
       }
-      if (token.tokens) walk(token.tokens)
-      if (token.items) walk(token.items)
-    }
-  }
-  walk(tokens)
-
-  for (const image of images) {
-    if (image.alt !== targetId || !image.raw) continue
-    let from = 0
-    while (from <= markdown.length) {
-      const start = markdown.indexOf(image.raw, from)
-      if (start < 0) break
-      const end = start + image.raw.length
-      const insideCode = protectedRanges.some(
-        ([protectedStart, protectedEnd]) => start < protectedEnd && end > protectedStart
-      )
-      let backslashes = 0
-      for (let index = start - 1; index >= 0 && markdown[index] === '\\'; index -= 1) {
-        backslashes += 1
+      if (line.startsWith('![', cursor)) {
+        const image = parseImageAt(line, cursor)
+        if (image) {
+          if (image.alt === targetId) {
+            const absStart = lineStart + cursor
+            const absEnd = absStart + image.end - cursor
+            const inside = protectedRanges.some(([rangeStart, rangeEnd]) =>
+              absStart < rangeEnd && absEnd > rangeStart
+            )
+            let backslashes = 0
+            for (let index = absStart - 1; index >= 0 && markdown[index] === '\\'; index -= 1) {
+              backslashes += 1
+            }
+            if (!inside && backslashes % 2 === 0) {
+              const replacement = `![${escapeMarkdownAlt(alt)}](${encodeImageDestination(src)}${image.titleSuffix})`
+              return `${markdown.slice(0, absStart)}${replacement}${markdown.slice(absEnd)}`
+            }
+          }
+          cursor = image.end
+          continue
+        }
       }
-      const escaped = backslashes % 2 === 1
-      if (!insideCode && !escaped) {
-        const title = image.title ? ` "${escapeMarkdownTitle(image.title)}"` : ''
-        const replacement = `![${escapeMarkdownAlt(alt)}](${encodeImageDestination(src)}${title})`
-        return `${markdown.slice(0, start)}${replacement}${markdown.slice(end)}`
-      }
-      from = start + 1
+      cursor += 1
     }
+    lineStart += line.length + 1
   }
   return markdown
 }
@@ -255,18 +369,29 @@ export const materializePendingImageLocalsForSave = async(
     if (task.status !== 'ready' && task.localSrc) {
       const oldDir = task.docPathname ? window.path.dirname(task.docPathname) : null
       if (!oldDir || window.path.resolve(oldDir) !== window.path.resolve(targetDir)) {
-        const relativeCandidate = task.localMarkdownSrc &&
+        // Content-addressed name: an existing same-named file with different
+        // bytes is never silently reused, and identical bytes deduplicate.
+        const rawBytes = await window.fileUtils.readFile(task.localSrc) as unknown
+        const bytes = rawBytes instanceof Uint8Array
+          ? rawBytes
+          : rawBytes instanceof ArrayBuffer
+            ? new Uint8Array(rawBytes)
+            : Uint8Array.from(rawBytes as number[])
+        const hash = await getHash(bytes, 'binary', 'sha1')
+        const baseDir = task.localMarkdownSrc &&
           !window.path.isAbsolute(task.localMarkdownSrc) &&
           !task.localMarkdownSrc.startsWith('..')
-          ? task.localMarkdownSrc
-          : window.path.join('assets', window.path.basename(task.localSrc))
+          ? window.path.dirname(task.localMarkdownSrc)
+          : 'assets'
+        const fileName = `${hash}-${window.path.basename(task.localSrc)}`
+        const relativeCandidate = baseDir && baseDir !== '.' ? window.path.join(baseDir, fileName) : fileName
         const targetFile = window.path.join(targetDir, relativeCandidate)
         try {
           await window.fileUtils.ensureDir(window.path.dirname(targetFile))
           if (!(await window.fileUtils.pathExists(targetFile))) {
             await window.fileUtils.copy(task.localSrc, targetFile)
           }
-          await allowLocalImageCopy(targetFile, targetPathname)
+          await allowLocalImageCopy(targetFile)
           src = relativeCandidate
         } catch {
           // Copy failure is not fatal for the save; an absolute source still

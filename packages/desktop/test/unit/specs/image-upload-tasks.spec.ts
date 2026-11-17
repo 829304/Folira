@@ -51,6 +51,7 @@ beforeEach(() => {
       ensureDir: (path: string) => Promise<void>
       pathExists: (path: string) => Promise<boolean>
       copy: (src: string, dest: string) => Promise<void>
+      readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
     }
   }
   w.path = {
@@ -66,7 +67,8 @@ beforeEach(() => {
   w.fileUtils = {
     ensureDir: async() => undefined,
     pathExists: async() => false,
-    copy: saveAsCopy
+    copy: saveAsCopy,
+    readFile: async() => new Uint8Array([1, 2, 3])
   }
 })
 
@@ -273,11 +275,29 @@ describe('image upload task state', () => {
       '/new/docs/note.md'
     )
 
-    expect(result).toBe('![](assets/image.png)\n')
+    expect(result).toBe('![](assets/7037807198c22a7d2b0807371d763779a84fdfcf-image.png)\n')
     expect(saveAsCopy).toHaveBeenCalledWith(
       '/old/docs/assets/image.png',
-      '/new/docs/assets/image.png'
+      '/new/docs/assets/7037807198c22a7d2b0807371d763779a84fdfcf-image.png'
     )
+  })
+
+  it('does not replace a marker inside an HTML comment', () => {
+    const task = createImageUploadTask({ ...taskInput('loading-comment') })
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn.example.com/image.png'
+
+    const markdown = [
+      '<!-- ![loading-comment](data:image/png;base64,AAAA) -->',
+      '![loading-comment](data:image/png;base64,AAAA "Real")',
+      ''
+    ].join('\n')
+
+    expect(materializePendingImageLocals('tab-a', markdown)).toBe([
+      '<!-- ![loading-comment](data:image/png;base64,AAAA) -->',
+      '![](https://cdn.example.com/image.png "Real")',
+      ''
+    ].join('\n'))
   })
 
   it('ignores a backslash-escaped image and replaces the real one', () => {

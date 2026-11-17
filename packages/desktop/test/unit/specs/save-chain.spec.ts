@@ -8,12 +8,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const invoke = vi.fn()
-const showSaveDialog = vi.fn()
+let savePath: string | null = null
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({
-  save: (...args: unknown[]) => showSaveDialog(...args)
-}))
 
 const UTF8 = { encoding: 'utf8', isBom: false }
 
@@ -37,10 +34,12 @@ const asText = (bytes: number[]): string => new TextDecoder().decode(new Uint8Ar
 describe('saving a document', () => {
   beforeEach(() => {
     invoke.mockReset()
-    showSaveDialog.mockReset()
-    invoke.mockImplementation((command: string) => command === 'stat'
-      ? Promise.resolve({ mtimeMs: 1, size: 10 })
-      : Promise.resolve(undefined))
+    savePath = null
+    invoke.mockImplementation((command: string) => command === 'pick_save_path'
+      ? Promise.resolve(savePath)
+      : command === 'stat'
+        ? Promise.resolve({ mtimeMs: 1, size: 10 })
+        : Promise.resolve(undefined))
   })
 
   it('writes an already-saved document straight back', async() => {
@@ -58,7 +57,7 @@ describe('saving a document', () => {
       dispatch
     )
 
-    expect(showSaveDialog, 'an existing path needs no dialog').not.toHaveBeenCalled()
+    expect(invoke, 'an existing path needs no dialog').not.toHaveBeenCalledWith('pick_save_path', expect.anything())
     expect(written().path).toBe('/docs/notes.md')
     expect(asText(written().bytes)).toBe('hello')
     expect(dispatch).toHaveBeenCalledWith('mt::tab-saved', ['t1'])
@@ -143,7 +142,7 @@ describe('saving a document', () => {
   it('writes a converted legacy document to a new path without touching the original', async() => {
     const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const dispatch = vi.fn()
-    showSaveDialog.mockResolvedValue('/docs/converted.md')
+    savePath = '/docs/converted.md'
     let request: { respond: (choice: string) => void } | null = null
     bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
       request = payload as typeof request
@@ -203,7 +202,7 @@ describe('saving a document', () => {
   it('does not offer to overwrite the original when saving as', async() => {
     const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     let request: { allowOverwrite: boolean; respond: (choice: string) => void } | null = null
-    showSaveDialog.mockResolvedValue('/docs/legacy-copy.md')
+    savePath = '/docs/legacy-copy.md'
     bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
       request = payload as typeof request
     })
@@ -363,11 +362,13 @@ describe('saving a document', () => {
     const { saveDocument, noteDocumentRevision, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const write = pendingWrite()
     const dispatch = vi.fn()
-    showSaveDialog.mockResolvedValue('/docs/new.md')
+    savePath = '/docs/new.md'
     noteDocumentRevision('t1', 1)
-    invoke.mockImplementation((command: string) => command === 'stat'
-      ? Promise.resolve({ mtimeMs: 1, size: 10 })
-      : command === 'write_file' ? write.promise : Promise.resolve(undefined))
+    invoke.mockImplementation((command: string) => command === 'pick_save_path'
+      ? Promise.resolve(savePath)
+      : command === 'stat'
+        ? Promise.resolve({ mtimeMs: 1, size: 10 })
+        : command === 'write_file' ? write.promise : Promise.resolve(undefined))
     bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
       ;(payload as { respond: (choice: string) => void }).respond('saveAs')
     })
@@ -488,7 +489,7 @@ describe('saving a document', () => {
   it('rejects Save As when the chosen path is the source file', async() => {
     const { saveDocument, ENCODING_CONVERSION_ASK_EVENT, bus } = await load()
     const dispatch = vi.fn()
-    showSaveDialog.mockResolvedValue('/docs/legacy.md')
+    savePath = '/docs/legacy.md'
     bus.on(ENCODING_CONVERSION_ASK_EVENT, (payload) => {
       ;(payload as { respond: (choice: string) => void }).respond('saveAs')
     })
@@ -505,10 +506,29 @@ describe('saving a document', () => {
     expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
   })
 
+  it('writes the live tab Markdown after the save dialog, not the old snapshot', async() => {
+    const { saveDocument } = await load()
+    savePath = '/docs/new.md'
+    const getter = window as unknown as {
+      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+    }
+    getter.__FOLIRA_GET_TAB_MARKDOWN__ = (id: string) =>
+      id === 't1' ? '![done](https://cdn.example.com/image.png)\n' : null
+
+    await saveDocument(
+      { id: 't1', filename: 'old.md', pathname: '/docs/old.md', markdown: '![loading](data:image/png;base64,AAAA)\n' },
+      vi.fn(),
+      true
+    )
+
+    expect(asText(written().bytes)).toBe('![done](https://cdn.example.com/image.png)\n')
+    delete getter.__FOLIRA_GET_TAB_MARKDOWN__
+  })
+
   it('adopts the path chosen for an untitled document', async() => {
     const { saveDocument } = await load()
     const dispatch = vi.fn()
-    showSaveDialog.mockResolvedValue('/docs/chosen.md')
+    savePath = '/docs/chosen.md'
 
     await saveDocument({ id: 't1', filename: 'Untitled', markdown: '# Title\n' }, dispatch)
 
@@ -520,17 +540,17 @@ describe('saving a document', () => {
 
   it('suggests the first heading as the filename', async() => {
     const { saveDocument } = await load()
-    showSaveDialog.mockResolvedValue(null)
+    savePath = null
 
     await saveDocument({ id: 't1', filename: 'Untitled', markdown: '## Sub\n# Main\n' }, vi.fn())
 
     // The top-level heading wins over the earlier but deeper one.
-    expect(showSaveDialog).toHaveBeenCalledWith({ defaultPath: 'Main.md' })
+    expect(invoke).toHaveBeenCalledWith('pick_save_path', { defaultPath: 'Main.md' })
   })
 
   it('appends .md when the chosen name has no extension', async() => {
     const { saveDocument } = await load()
-    showSaveDialog.mockResolvedValue('/docs/no-extension')
+    savePath = '/docs/no-extension'
 
     await saveDocument({ id: 't1', filename: 'Untitled', markdown: 'x' }, vi.fn())
 
@@ -540,7 +560,7 @@ describe('saving a document', () => {
   it('says nothing when the save dialog is dismissed', async() => {
     const { saveDocument } = await load()
     const dispatch = vi.fn()
-    showSaveDialog.mockResolvedValue(null)
+    savePath = null
 
     const result = await saveDocument({ id: 't1', filename: 'Untitled', markdown: 'x' }, dispatch)
 
@@ -562,10 +582,12 @@ const pendingWrite = () => {
 describe('save completion boundaries', () => {
   beforeEach(() => {
     invoke.mockReset()
-    showSaveDialog.mockReset()
-    invoke.mockImplementation((command: string) => command === 'stat'
-      ? Promise.resolve({ mtimeMs: 1, size: 10 })
-      : Promise.resolve(undefined))
+    savePath = null
+    invoke.mockImplementation((command: string) => command === 'pick_save_path'
+      ? Promise.resolve(savePath)
+      : command === 'stat'
+        ? Promise.resolve({ mtimeMs: 1, size: 10 })
+        : Promise.resolve(undefined))
   })
 
   it('does not acknowledge an existing file until its write completes', async() => {
@@ -598,10 +620,12 @@ describe('save completion boundaries', () => {
 
   it('keeps the original identity when save-as fails after choosing a new path', async() => {
     const { saveDocument } = await load()
-    showSaveDialog.mockResolvedValue('/docs/new.md')
-    invoke.mockImplementation((command: string) => command === 'write_file'
-      ? Promise.reject(new Error('permission denied'))
-      : Promise.resolve())
+    savePath = '/docs/new.md'
+    invoke.mockImplementation((command: string) => command === 'pick_save_path'
+      ? Promise.resolve(savePath)
+      : command === 'write_file'
+        ? Promise.reject(new Error('permission denied'))
+        : Promise.resolve())
     const dispatch = vi.fn()
     const file = { id: 'a', filename: 'old.md', pathname: '/docs/old.md', markdown: 'A' }
 

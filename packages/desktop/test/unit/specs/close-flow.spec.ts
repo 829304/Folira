@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const invoke = vi.fn()
 const destroy = vi.fn()
-const saveDialog = vi.fn()
+let savePath: string | null = null
 let nativeClose: (event: { preventDefault: () => void }) => unknown
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@tauri-apps/api/window', () => ({
@@ -12,7 +12,6 @@ vi.mock('@tauri-apps/api/window', () => ({
     onCloseRequested: (handler: typeof nativeClose) => { nativeClose = handler; return Promise.resolve(() => {}) }
   })
 }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ save: (...args: unknown[]) => saveDialog(...args) }))
 vi.mock('@tauri-apps/api/event', () => ({ emit: () => Promise.resolve() }))
 vi.mock('@/services/notification', () => ({ default: { notify: vi.fn() } }))
 
@@ -87,9 +86,11 @@ async function boot(saved = false, pathname = '') {
 }
 
 beforeEach(() => {
-  invoke.mockReset().mockResolvedValue(undefined)
+  savePath = '/docs/new.md'
+  invoke.mockReset().mockImplementation((command: string) =>
+    command === 'pick_save_path' ? Promise.resolve(savePath) : Promise.resolve(undefined)
+  )
   destroy.mockReset().mockResolvedValue(undefined)
-  saveDialog.mockReset().mockResolvedValue('/docs/new.md')
 })
 afterEach(() => { vi.useRealTimers() })
 
@@ -118,7 +119,7 @@ describe('native close through the editor store and real close bridge', () => {
   it('keeps the window when the draft save dialog is cancelled', async() => {
     const app = await boot()
     app.bus.on('unsaved-files::ask', (request) => (request as UnsavedFilesRequest).respond('save'))
-    saveDialog.mockResolvedValue(null)
+    savePath = null
     await app.close()
     expect(destroy).not.toHaveBeenCalled()
     expect(invoke.mock.calls.some(([command]) => command === 'write_file')).toBe(false)
@@ -160,7 +161,7 @@ describe('native close through the editor store and real close bridge', () => {
 
     await app.close()
 
-    expect(saveDialog).toHaveBeenCalledOnce()
+    expect(invoke).toHaveBeenCalledWith('pick_save_path', expect.anything())
     expect(app.beforeClose).toHaveBeenCalledOnce()
     expect(destroy).toHaveBeenCalledOnce()
   })

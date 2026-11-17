@@ -8,7 +8,6 @@
 // reaches disk.
 
 import { invoke } from '@tauri-apps/api/core'
-import { save as showSaveDialog } from '@tauri-apps/plugin-dialog'
 import pathe from 'pathe'
 
 import bus from '@/bus'
@@ -199,7 +198,7 @@ const askForSavePath = async(file: UnsavedFile): Promise<string | null> => {
   // A bare filename leaves the starting directory to the native dialog, which
   // is what we want when the window has no project folder open.
   const defaultPath = file.defaultPath ? pathe.join(file.defaultPath, name) : name
-  const selected = await showSaveDialog({ defaultPath })
+  const selected = await invoke<string | null>('pick_save_path', { defaultPath })
   return selected ? withExtension(selected) : null
 }
 
@@ -323,9 +322,17 @@ const saveDocumentNow = async(
     : options
 
   // A background tab with an upload still waiting has no mounted Muya target
-  // to receive the finished local copy. The target path is known only now, so
-  // Save-As can copy the attachment into the new folder and link relatively.
-  const markdown = await materializePendingImageLocalsForSave(id, rawMarkdown, filePath)
+  // to receive the finished local copy. The dialog may have taken long enough
+  // for the upload to finish, so read the tab's live Markdown rather than the
+  // snapshot captured when the request was built.
+  const liveMarkdown = (window as unknown as {
+    __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+  }).__FOLIRA_GET_TAB_MARKDOWN__?.(id)
+  const markdown = await materializePendingImageLocalsForSave(
+    id,
+    typeof liveMarkdown === 'string' ? liveMarkdown : rawMarkdown,
+    filePath
+  )
 
   try {
     await writeMarkdownFile(filePath, markdown, writeOptions)

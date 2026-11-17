@@ -8,12 +8,11 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 
 const invoke = vi.fn()
-const showSaveDialog = vi.fn()
+let savePath: string | null = null
 const ask = vi.fn()
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
 vi.mock('@tauri-apps/plugin-dialog', () => ({
-  save: (...args: unknown[]) => showSaveDialog(...args),
   ask: (...args: unknown[]) => ask(...args),
   open: vi.fn()
 }))
@@ -53,9 +52,11 @@ const settle = async(): Promise<void> => {
 describe('watching open files', () => {
   beforeEach(() => {
     invoke.mockReset()
-    showSaveDialog.mockReset()
+    savePath = null
     ask.mockReset()
-    invoke.mockResolvedValue(undefined)
+    invoke.mockImplementation((command: string) =>
+      command === 'pick_save_path' ? Promise.resolve(savePath) : Promise.resolve(undefined)
+    )
     vi.useFakeTimers()
   })
 
@@ -104,7 +105,7 @@ describe('watching open files', () => {
 
   it('follows a save-as onto the new file', async() => {
     const { trackOpenFile, saveDocument } = await load()
-    showSaveDialog.mockResolvedValue('/docs/copy.md')
+    savePath = '/docs/copy.md'
 
     trackOpenFile('/docs/original.md')
     await settle()

@@ -199,6 +199,7 @@ pub fn run() {
             commands::image_access::image_access_sync_preferences,
             commands::image_access::image_access_allow_local_copy,
             commands::image_access::pick_image_path,
+            commands::image_access::pick_save_path,
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,

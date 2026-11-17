@@ -953,13 +953,19 @@ export async function installTauriBridge(): Promise<void> {
     false
   )
   installFileDrop(async(path, position) => {
+    // Capture the active tab synchronously, before the async image-file check.
+    // A tab switch during that check must not turn the drop into an insertion
+    // in the newly active document.
+    const dropTarget = (window as unknown as {
+      __FOLIRA_GET_DROP_TARGET__?: () => { tabId: string | null; editor: unknown } | null
+    }).__FOLIRA_GET_DROP_TARGET__?.() ?? null
     // Tauri reports the dropped path here, not on the DOM drop event, so this
     // is the only place an image dropped from Explorer can reach the editor.
     // The editor owns the insertion target; forward the path plus the physical
     // drop point so it can place the caret instead of reusing a stale cursor.
     if (await window.fileUtils.isImageFile(path)) {
       window.dispatchEvent(new CustomEvent('folira:image-drop', {
-        detail: { path, position }
+        detail: { path, position, dropTarget }
       }))
       return
     }

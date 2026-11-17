@@ -1423,9 +1423,15 @@ const handleDroppedImage = async (event: Event): Promise<void> => {
   const detail = (event as CustomEvent<unknown>).detail
   const value = typeof detail === 'string' ? { path: detail } : detail
   const path = (value as { path?: unknown } | null | undefined)?.path
-  const originTabId = currentFile.value?.id
-  const originEditor = editor.value
+  const dropTarget = (value as {
+    dropTarget?: { tabId?: unknown; editor?: unknown } | null
+  } | null | undefined)?.dropTarget
+  // The bridge captured this synchronously at the native drop; if the user
+  // switched tabs while it was checking the file type, the drop is stale.
+  const originTabId = dropTarget?.tabId ?? currentFile.value?.id
+  const originEditor = dropTarget?.editor ?? editor.value
   if (typeof path !== 'string' || !path || sourceCode.value || !editor.value) return
+  if (currentFile.value?.id !== originTabId || editor.value !== originEditor) return
 
   // `editorRef` points at the element Muya replaced during construction, so
   // hit-test against the live engine root instead of that detached node.
@@ -2295,6 +2301,18 @@ onMounted(() => {
   // the document tree and instantiates the registered UI plugins).
   muya.init()
   editor.value = muya
+  // The OS drop bridge reads this synchronously before its async file check.
+  ;(window as unknown as {
+    __FOLIRA_GET_DROP_TARGET__?: () => { tabId: string | null; editor: unknown } | null
+    __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+  }).__FOLIRA_GET_DROP_TARGET__ = () => ({
+    tabId: currentFile.value?.id ?? null,
+    editor: editor.value
+  })
+  ;(window as unknown as {
+    __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+  }).__FOLIRA_GET_TAB_MARKDOWN__ = (id: string): string | null =>
+    editorStore.tabs.find((tab) => tab.id === id)?.markdown ?? null
   refreshImageAccess().catch(() => undefined)
   // The last phase a user waits through: the engine has parsed the document
   // and put it on screen. Prints the renderer's startup line, once.

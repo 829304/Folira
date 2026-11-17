@@ -36,12 +36,26 @@ fn canonical_dir(path: &Path) -> Option<PathBuf> {
     canonical.is_dir().then_some(canonical)
 }
 
+const MARKDOWN_EXTENSIONS: [&str; 10] = [
+    "md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt",
+];
+
+fn is_markdown_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| MARKDOWN_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
 fn roots_for_files(files: &[String]) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     for file in files {
         let Ok(canonical) = std::fs::canonicalize(file) else {
             continue;
         };
+        if !is_markdown_file(&canonical) {
+            continue;
+        }
         if let Some(parent) = canonical.parent().and_then(canonical_dir) {
             if !roots.contains(&parent) {
                 roots.push(parent);
@@ -108,15 +122,14 @@ impl ImageAccess {
         }
     }
 
-    /// A Save-As target directory is a user-selected document location; record
-    /// it so a copied pending attachment can be shown immediately.
-    pub fn record_save_target(&self, document: &Path) {
-        let Some(parent) = document.parent().and_then(canonical_dir) else {
+    /// Record a directory Rust itself selected through a native dialog.
+    pub fn record_directory(&self, directory: &Path) {
+        let Some(canonical) = canonical_dir(directory) else {
             return;
         };
         if let Ok(mut state) = self.state.write() {
-            if !state.open_roots.contains(&parent) {
-                state.open_roots.push(parent);
+            if !state.open_roots.contains(&canonical) {
+                state.open_roots.push(canonical);
             }
         }
     }
@@ -244,7 +257,6 @@ pub async fn pick_image_path(app: AppHandle) -> Option<String> {
 pub fn image_access_allow_local_copy(
     app: AppHandle,
     path: String,
-    document_path: Option<String>,
 ) -> Result<(), String> {
     let canonical = std::fs::canonicalize(&path)
         .map_err(|error| format!("cannot resolve local image copy: {error}"))?;
@@ -256,25 +268,45 @@ pub fn image_access_allow_local_copy(
         .and_then(|data| std::fs::canonicalize(&data.dir).ok())
         .is_some_and(|root| path_is_under(&canonical, &root));
     if !under_data && !app.state::<ImageAccess>().allows(&canonical) {
-        let Some(document) = document_path.as_deref() else {
-            return Err("local attachment is outside the app data root".to_string());
-        };
-        let document_path = std::path::PathBuf::from(document);
-        let Some(parent) = document_path.parent() else {
-            return Err("local attachment has no save target".to_string());
-        };
-        if !path_is_under(
-            &canonical,
-            &std::fs::canonicalize(parent).map_err(|error| error.to_string())?,
-        ) {
-            return Err("local attachment is outside the document directory".to_string());
-        }
-        app.state::<ImageAccess>()
-            .record_save_target(&document_path);
+        return Err("local attachment is outside the app data root".to_string());
     }
     app.state::<ImageAccess>()
         .allow_file(Path::new(&canonical))?;
     Ok(())
+}
+
+/// Native Save As: the dialog selection authorizes its own directory.
+#[tauri::command]
+pub async fn pick_save_path(
+    app: AppHandle,
+    default_path: Option<String>,
+) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let mut builder = app.dialog().file();
+    builder = builder.add_filter(
+        "Markdown",
+        &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt"],
+    );
+    if let Some(default_path) = default_path {
+        let path = PathBuf::from(&default_path);
+        if path.is_absolute() {
+            if let Some(parent) = path.parent() {
+                builder = builder.set_directory(parent);
+            }
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                builder = builder.set_file_name(name);
+            }
+        } else {
+            builder = builder.set_file_name(&default_path);
+        }
+    }
+    let file = builder.blocking_save_file()?;
+    let path = file.into_path().ok()?;
+    if let Some(parent) = path.parent() {
+        app.state::<ImageAccess>().record_directory(parent);
+    }
+    Some(path.to_string_lossy().into_owned())
 }
 
 /// Serve one preview request. `convertFileSrc(path, 'foliraimg')` puts the
@@ -412,6 +444,18 @@ mod tests {
         access.record_project(Some(dir.to_string_lossy().as_ref()));
         assert!(access.allows(&image));
         access.record_project(None);
+        assert!(!access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_file_watch_ignores_non_markdown_paths() {
+        let dir = scratch("non-markdown-watch");
+        let image = dir.join("image.png");
+        fs::write(&image, [1u8]).unwrap();
+
+        let access = ImageAccess::default();
+        access.record_open_files(&[image.to_string_lossy().into_owned()]);
         assert!(!access.allows(&image));
         let _ = fs::remove_dir_all(dir);
     }

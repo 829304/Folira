@@ -33,7 +33,7 @@ describe('image upload editor wiring', () => {
     const windowEvents = read('tauri-bridge/window-events.ts')
 
     expect(windowEvents).toContain('position')
-    expect(bridge).toContain('detail: { path, position }')
+    expect(bridge).toContain('detail: { path, position, dropTarget }')
     expect(editor).toContain('elementFromPoint')
     expect(editor).toContain('setCursorByPoint')
     expect(editor).toContain('allowImageFile(path)')
