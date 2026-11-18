@@ -162,6 +162,12 @@
                 {{ t('preferences.general.startup.selectFolder') }}
               </el-button>
             </div>
+            <p
+              v-if="!isWindows"
+              class="footnote"
+            >
+              {{ t('preferences.general.startup.reauthorizeNote') }}
+            </p>
             <div>
               <el-radio label="blank">
                 {{ t('preferences.general.startup.openBlankPage') }}
@@ -216,6 +222,7 @@ import {
 } from './config'
 
 const { t } = useI18n()
+const isWindows = window.electron.process.platform === 'win32'
 const preferenceStore = usePreferencesStore()
 const runningInTauri = isTauri()
 

@@ -416,6 +416,7 @@
         "zoom": "缩放"
       },
       "startup": {
+        "reauthorizeNote": "On macOS and Linux, the startup folder and restored project must be selected again after restart to re-authorize local images.",
         "title": "启动",
         "layoutOptions": "布局选项",
         "startupFilesFolders": "启动文件/文件夹",
