@@ -537,7 +537,8 @@
         "copyRelativeToFile": "Relative to file",
         "copyRelativeToFolder": "Relative to folder",
         "relativeFolderName": "Relative folder name",
-        "filenameNote": "The filename will be automatically generated."
+        "filenameNote": "The filename will be automatically generated.",
+        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
       },
       "uploader": {
         "title": "Image Uploader",

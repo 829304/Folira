@@ -522,7 +522,9 @@ export const pickFolderPreference = async(
     if (key === 'imageFolderPath' || key === 'defaultDirectoryToOpen') {
       // Rust records the native selection; preferences.json alone is not an
       // authorization source.
-      const command = key === 'imageFolderPath' ? 'pick_image_folder' : 'pick_project_folder'
+      const command = key === 'imageFolderPath'
+        ? 'pick_image_folder'
+        : 'pick_default_directory'
       chosen = await invoke<string | null>(command) ?? undefined
       if (!chosen) return
     } else {

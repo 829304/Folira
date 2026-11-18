@@ -8,8 +8,15 @@
       :input="imageFolderPath"
       :regex-validator="/^(?:$|([a-zA-Z]:)?[\/\\].*$)/"
       :default-value="folderPathPlaceholder"
+      readonly
       :on-change="(value) => modifyImageFolderPath(value)"
     />
+    <p
+      v-if="!isWindows"
+      class="footnote"
+    >
+      {{ t('preferences.image.folderSetting.reauthorizeNote') }}
+    </p>
     <div>
       <el-button
         size="mini"
@@ -81,6 +88,7 @@ const {
   imageRelativeDirectoryName
 } = storeToRefs(preferenceStore)
 const folderPathPlaceholder = computed<string>(() => preferenceStore.imageFolderPath || '')
+const isWindows = window.electron.process.platform === 'win32'
 const imageRelativeDirectoryBaseOptions = computed<PrefSelectOption<string>[]>(() => [
   {
     label: t('preferences.image.folderSetting.copyRelativeToFile'),

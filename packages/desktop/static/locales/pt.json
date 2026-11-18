@@ -537,7 +537,8 @@
         "copyRelativeToFile": "Relativa ao arquivo",
         "copyRelativeToFolder": "Relativa à pasta",
         "relativeFolderName": "Nome da pasta relativa",
-        "filenameNote": "O nome do arquivo será gerado automaticamente."
+        "filenameNote": "O nome do arquivo será gerado automaticamente.",
+        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
       },
       "uploader": {
         "title": "Carregador de Imagens",

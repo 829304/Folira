@@ -537,7 +537,8 @@
         "copyRelativeToFile": "파일 기준",
         "copyRelativeToFolder": "폴더 기준",
         "relativeFolderName": "상대 폴더 이름",
-        "filenameNote": "파일 이름은 자동으로 생성됩니다."
+        "filenameNote": "파일 이름은 자동으로 생성됩니다.",
+        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
       },
       "uploader": {
         "title": "이미지 업로더",

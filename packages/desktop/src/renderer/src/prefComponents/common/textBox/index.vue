@@ -20,8 +20,9 @@
       class="input"
       :class="{ error: invalidInput }"
       :placeholder="defaultValue"
+      :readonly="readonly"
       size="small"
-      clearable
+      :clearable="!readonly"
       @input="handleInput"
     />
     <div
@@ -43,6 +44,7 @@ interface TextBoxProps extends PrefControlBaseProps {
   input: string
   onChange: (value: string) => void
   defaultValue?: string
+  readonly?: boolean
   emitTime?: number
   regexValidator?: RegExp
 }
@@ -52,6 +54,7 @@ const props = withDefaults(defineProps<TextBoxProps>(), {
   notes: '',
   more: '',
   disable: false,
+  readonly: false,
   defaultValue: '',
   emitTime: 800,
   regexValidator: () => /(.*?)/

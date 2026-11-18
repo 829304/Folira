@@ -111,8 +111,7 @@ pub fn run() {
                 .unwrap_or_else(|| "restoreAll".to_string());
             commands::image_access::restore(
                 &app.state::<commands::image_access::ImageAccess>(),
-                start_up != "blank",
-                start_up == "restoreAll",
+                &start_up,
             );
             window::create(&handle, &data)?;
             startup::trace("window created");
@@ -229,6 +228,7 @@ pub fn run() {
             commands::image_access::pick_markdown_file,
             commands::image_access::pick_save_path,
             commands::image_access::pick_project_folder,
+            commands::image_access::pick_default_directory,
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,

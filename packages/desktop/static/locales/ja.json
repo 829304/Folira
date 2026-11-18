@@ -537,7 +537,8 @@
         "copyRelativeToFile": "ファイル基準",
         "copyRelativeToFolder": "フォルダ基準",
         "relativeFolderName": "相対フォルダ名",
-        "filenameNote": "ファイル名は自動生成されます。"
+        "filenameNote": "ファイル名は自動生成されます。",
+        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
       },
       "uploader": {
         "title": "画像アップローダー",

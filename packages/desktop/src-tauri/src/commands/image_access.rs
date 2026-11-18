@@ -309,6 +309,19 @@ pub async fn pick_markdown_file(app: AppHandle) -> Option<String> {
     Some(path.to_string_lossy().into_owned())
 }
 
+/// Native default-directory picker for the startup "folder" mode. Kept apart
+/// from the current project so opening project B cannot change what A will be
+/// authorized as after restart.
+#[tauri::command]
+pub async fn pick_default_directory(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let folder = app.dialog().file().blocking_pick_folder()?;
+    let path = folder.into_path().ok()?;
+    remember_default_directory(&path);
+    Some(path.to_string_lossy().into_owned())
+}
+
 /// Native project folder dialog: the selection authorizes the project tree.
 #[tauri::command]
 pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
@@ -433,21 +446,25 @@ fn error_response(status: StatusCode, detail: &str) -> Response<Vec<u8>> {
 #[cfg(windows)]
 mod native_store {
     use super::ImageAccess;
+    use crate::commands::atomic_write::write_atomic;
     use serde::{Deserialize, Serialize};
     use std::path::{Path, PathBuf};
-    use std::sync::OnceLock;
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::Foundation::LocalFree;
     use windows_sys::Win32::Security::Cryptography::{
         CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
     };
-    use windows_sys::Win32::Foundation::LocalFree;
 
     static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
+    static STATE_LOCK: Mutex<()> = Mutex::new(());
     const ENTROPY: &[u8] = b"Folira.ImageAccess.v1";
 
     #[derive(Default, Serialize, Deserialize)]
     struct NativeState {
         #[serde(default)]
         project: Option<String>,
+        #[serde(default)]
+        default_directory: Option<String>,
         #[serde(default)]
         documents: Vec<String>,
         #[serde(default)]
@@ -534,12 +551,27 @@ mod native_store {
         let Some(path) = state_path() else {
             return NativeState::default();
         };
-        let Ok(bytes) = std::fs::read(path) else {
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return NativeState::default();
+            }
+            Err(error) => {
+                eprintln!("[native_store] cannot read {}: {error}", path.display());
+                return NativeState::default();
+            }
+        };
+        let Some(plain) = unprotect(&bytes) else {
+            eprintln!("[native_store] cannot decrypt {}", path.display());
             return NativeState::default();
         };
-        unprotect(&bytes)
-            .and_then(|plain| serde_json::from_slice(&plain).ok())
-            .unwrap_or_default()
+        match serde_json::from_slice(&plain) {
+            Ok(state) => state,
+            Err(error) => {
+                eprintln!("[native_store] corrupt {}: {error}", path.display());
+                NativeState::default()
+            }
+        }
     }
 
     fn save(state: &NativeState) {
@@ -550,12 +582,21 @@ mod native_store {
             return;
         };
         let Some(sealed) = protect(&plain) else {
+            eprintln!("[native_store] cannot encrypt the access record");
             return;
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        if let Err(error) = write_atomic(&path, &sealed) {
+            eprintln!("[native_store] cannot write {}: {error}", path.display());
         }
-        let _ = std::fs::write(path, sealed);
+    }
+
+    /// Serialize the read-modify-write so two native selections cannot lose one
+    /// another's update.
+    fn update(change: impl FnOnce(&mut NativeState)) {
+        let _guard = STATE_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut state = load();
+        change(&mut state);
+        save(&state);
     }
 
     pub fn init(dir: &Path) {
@@ -563,12 +604,13 @@ mod native_store {
     }
 
     pub fn remember_project(path: &Path) {
-        let mut state = load();
         let next = path.to_string_lossy().into_owned();
-        if state.project.as_deref() != Some(next.as_str()) {
-            state.project = Some(next);
-            save(&state);
-        }
+        update(|state| state.project = Some(next));
+    }
+
+    pub fn remember_default_directory(path: &Path) {
+        let next = path.to_string_lossy().into_owned();
+        update(|state| state.default_directory = Some(next));
     }
 
     pub fn remember_document(path: &Path) {
@@ -579,19 +621,17 @@ mod native_store {
             return;
         }
         let next = canonical.to_string_lossy().into_owned();
-        let mut state = load();
-        if state.documents.iter().any(|entry| entry == &next) {
-            return;
-        }
-        state.documents.insert(0, next);
-        state.documents.truncate(64);
-        save(&state);
+        update(|state| {
+            if !state.documents.iter().any(|entry| entry == &next) {
+                state.documents.insert(0, next);
+                state.documents.truncate(64);
+            }
+        });
     }
 
     pub fn remember_image_folder(path: &Path) {
-        let mut state = load();
-        state.image_folder = Some(path.to_string_lossy().into_owned());
-        save(&state);
+        let next = path.to_string_lossy().into_owned();
+        update(|state| state.image_folder = Some(next));
     }
 
     pub fn remember_file(path: &Path) {
@@ -602,46 +642,46 @@ mod native_store {
             return;
         }
         let next = canonical.to_string_lossy().into_owned();
-        let mut state = load();
-        if state.files.iter().any(|entry| entry == &next) {
-            return;
-        }
-        state.files.insert(0, next);
-        state.files.truncate(64);
-        save(&state);
+        update(|state| {
+            if !state.files.iter().any(|entry| entry == &next) {
+                state.files.insert(0, next);
+                state.files.truncate(64);
+            }
+        });
     }
 
     pub fn remember_save_dir(path: &Path) {
         let next = path.to_string_lossy().into_owned();
-        let mut state = load();
-        if state.save_dirs.iter().any(|entry| entry == &next) {
-            return;
-        }
-        state.save_dirs.insert(0, next);
-        state.save_dirs.truncate(32);
-        save(&state);
+        update(|state| {
+            if !state.save_dirs.iter().any(|entry| entry == &next) {
+                state.save_dirs.insert(0, next);
+                state.save_dirs.truncate(32);
+            }
+        });
     }
 
     pub fn forget_project() {
-        let mut state = load();
-        if state.project.is_some() {
-            state.project = None;
-            save(&state);
-        }
+        update(|state| state.project = None);
     }
 
-    pub fn restore(access: &ImageAccess, allow_project: bool, allow_documents: bool) {
+    pub fn restore(access: &ImageAccess, start_up: &str) {
         let state = load();
-        if allow_project {
-            if let Some(project) = state.project.as_deref() {
-                access.record_project(Some(project));
-            }
+        let project = match start_up {
+            "folder" => state.default_directory.as_deref(),
+            "restoreAll" | "openLastFolder" | "lastSession" => state.project.as_deref(),
+            _ => None,
+        };
+        if let Some(project) = project {
+            access.record_project(Some(project));
         }
-        if allow_documents {
+        if start_up == "restoreAll" {
             // The renderer owns session.json, so it can only *select* among
             // documents Rust remembered from native opens; it cannot add one.
             let session_tabs = std::fs::read_to_string(
-                STATE_DIR.get().map(|dir| dir.join("session.json")).unwrap_or_default(),
+                STATE_DIR
+                    .get()
+                    .map(|dir| dir.join("session.json"))
+                    .unwrap_or_default(),
             )
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -675,14 +715,16 @@ mod native_store {
 
 #[cfg(windows)]
 pub use native_store::{
-    forget_project, init, remember_document, remember_image_folder, remember_project,
-    remember_file, remember_save_dir, restore,
+    forget_project, init, remember_default_directory, remember_document, remember_file,
+    remember_image_folder, remember_project, remember_save_dir, restore,
 };
 
 #[cfg(not(windows))]
 pub fn init(_dir: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_project(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_default_directory(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_document(_path: &std::path::Path) {}
 #[cfg(not(windows))]
@@ -694,7 +736,7 @@ pub fn remember_save_dir(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn forget_project() {}
 #[cfg(not(windows))]
-pub fn restore(_access: &ImageAccess, _allow_project: bool, _allow_documents: bool) {}
+pub fn restore(_access: &ImageAccess, _start_up: &str) {}
 
 #[cfg(test)]
 mod tests {
@@ -807,7 +849,8 @@ mod tests {
         fs::write(&image, [1u8]).unwrap();
         super::init(&dir);
         super::remember_project(&dir);
-        let document = dir.join("note.md");
+        let document = dir.join("docs").join("note.md");
+        fs::create_dir_all(document.parent().unwrap()).unwrap();
         fs::write(&document, b"# note").unwrap();
         let session = dir.join("session.json");
         fs::write(
@@ -819,14 +862,50 @@ mod tests {
         super::remember_document(&document);
 
         let blocked = ImageAccess::default();
-        super::restore(&blocked, false, false);
+        super::restore(&blocked, "blank");
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
-        super::restore(&access, true, false);
+        super::restore(&access, "restoreAll");
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
-        super::restore(&tabs, false, true);
+        super::restore(&tabs, "restoreAll");
         assert!(tabs.allows(&image));
+
+        // Startup mode chooses the matching record: `folder` uses the default
+        // directory while restore/open-last-folder uses the current project.
+        let default_dir = dir.join("default");
+        let project_dir = dir.join("project");
+        fs::create_dir_all(&default_dir).unwrap();
+        fs::create_dir_all(&project_dir).unwrap();
+        let default_image = default_dir.join("image.png");
+        let project_image = project_dir.join("image.png");
+        fs::write(&default_image, [1u8]).unwrap();
+        fs::write(&project_image, [1u8]).unwrap();
+        super::remember_default_directory(&default_dir);
+        super::remember_project(&project_dir);
+
+        let folder = ImageAccess::default();
+        super::restore(&folder, "folder");
+        assert!(folder.allows(&default_image));
+        assert!(!folder.allows(&project_image));
+
+        let restored = ImageAccess::default();
+        super::restore(&restored, "restoreAll");
+        assert!(restored.allows(&project_image));
+        assert!(!restored.allows(&default_image));
+
+        super::forget_project();
+        let after_close = ImageAccess::default();
+        super::restore(&after_close, "restoreAll");
+        assert!(!after_close.allows(&project_image));
+        let still_default = ImageAccess::default();
+        super::restore(&still_default, "folder");
+        assert!(still_default.allows(&default_image));
+
+        fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
+        let corrupt = ImageAccess::default();
+        super::restore(&corrupt, "folder");
+        assert!(!corrupt.allows(&default_image));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -837,7 +916,8 @@ mod tests {
         fs::create_dir_all(&save_dir).unwrap();
         let image = save_dir.join("image.png");
         fs::write(&image, [1u8]).unwrap();
-        let document = dir.join("note.md");
+        let document = dir.join("docs").join("note.md");
+        fs::create_dir_all(document.parent().unwrap()).unwrap();
         fs::write(&document, b"# note").unwrap();
 
         let access = ImageAccess::default();
@@ -851,7 +931,8 @@ mod tests {
     #[test]
     fn documents_require_native_authorization_before_reading() {
         let dir = scratch("native-doc");
-        let document = dir.join("note.md");
+        let document = dir.join("docs").join("note.md");
+        fs::create_dir_all(document.parent().unwrap()).unwrap();
         fs::write(&document, b"# note").unwrap();
 
         let access = ImageAccess::default();

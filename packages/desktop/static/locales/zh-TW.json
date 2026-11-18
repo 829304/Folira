@@ -537,7 +537,8 @@
         "copyRelativeToFile": "相對於檔案",
         "copyRelativeToFolder": "相對於資料夾",
         "relativeFolderName": "相對資料夾名稱",
-        "filenameNote": "檔案名稱將自動產生。"
+        "filenameNote": "檔案名稱將自動產生。",
+        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
       },
       "uploader": {
         "title": "圖片上傳器",
