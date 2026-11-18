@@ -89,6 +89,9 @@ describe('announcing a preference change', () => {
     // kept going to the old one.
     const { initPreferenceStores, pickFolderPreference } = await load()
     initPreferenceStores('/data')
+    invoke.mockImplementation((command: string) =>
+      command === 'pick_image_folder' ? Promise.resolve('/picked/folder') : Promise.resolve(undefined)
+    )
 
     await pickFolderPreference('imageFolderPath', () => 0)
     await settle()

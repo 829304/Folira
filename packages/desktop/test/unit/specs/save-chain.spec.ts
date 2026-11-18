@@ -506,23 +506,35 @@ describe('saving a document', () => {
     expect(dispatch.mock.calls[0][0]).toBe('mt::tab-save-failure')
   })
 
-  it('writes the live tab Markdown after the save dialog, not the old snapshot', async() => {
+  it('writes the live tab Markdown and its save point after the dialog', async() => {
     const { saveDocument } = await load()
+    const dispatch = vi.fn()
     savePath = '/docs/new.md'
     const getter = window as unknown as {
-      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+      __FOLIRA_GET_TAB_SAVE_SNAPSHOT__?: (id: string) => {
+        markdown: string
+        options: typeof UTF8 & { lineEnding: 'lf'; revision: number; stateRevision: number; historyId: number }
+      } | null
     }
-    getter.__FOLIRA_GET_TAB_MARKDOWN__ = (id: string) =>
-      id === 't1' ? '![done](https://cdn.example.com/image.png)\n' : null
+    getter.__FOLIRA_GET_TAB_SAVE_SNAPSHOT__ = (id: string) =>
+      id === 't1'
+        ? {
+          markdown: '![done](https://cdn.example.com/image.png)\n',
+          options: { ...UTF8, lineEnding: 'lf', revision: 0, stateRevision: 0, historyId: 42 }
+        }
+        : null
 
     await saveDocument(
       { id: 't1', filename: 'old.md', pathname: '/docs/old.md', markdown: '![loading](data:image/png;base64,AAAA)\n' },
-      vi.fn(),
+      dispatch,
       true
     )
 
     expect(asText(written().bytes)).toBe('![done](https://cdn.example.com/image.png)\n')
-    delete getter.__FOLIRA_GET_TAB_MARKDOWN__
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [
+      expect.objectContaining({ historyId: 42 })
+    ])
+    delete getter.__FOLIRA_GET_TAB_SAVE_SNAPSHOT__
   })
 
   it('accepts the upload revision bump that happens while Save As is open', async() => {
@@ -532,12 +544,18 @@ describe('saving a document', () => {
     noteDocumentRevision('t1', 0)
     savePath = '/docs/new.md'
     const getter = window as unknown as {
-      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+      __FOLIRA_GET_TAB_SAVE_SNAPSHOT__?: (id: string) => {
+        markdown: string
+        options: typeof UTF8 & { lineEnding: 'lf'; revision: number; stateRevision: number; historyId: number }
+      } | null
     }
-    getter.__FOLIRA_GET_TAB_MARKDOWN__ = (id: string) => {
+    getter.__FOLIRA_GET_TAB_SAVE_SNAPSHOT__ = (id: string) => {
       noteDocumentStateRevision(id, 1)
       noteDocumentRevision(id, 2)
-      return '![done](https://cdn.example.com/image.png)\n'
+      return {
+        markdown: '![done](https://cdn.example.com/image.png)\n',
+        options: { ...UTF8, lineEnding: 'lf', revision: 2, stateRevision: 1, historyId: 7 }
+      }
     }
 
     await saveDocument(
@@ -554,7 +572,10 @@ describe('saving a document', () => {
 
     expect(asText(written().bytes)).toBe('![done](https://cdn.example.com/image.png)\n')
     expect(dispatch.mock.calls).not.toContainEqual(['mt::tab-save-failure', expect.anything()])
-    delete getter.__FOLIRA_GET_TAB_MARKDOWN__
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [
+      expect.objectContaining({ historyId: 7 })
+    ])
+    delete getter.__FOLIRA_GET_TAB_SAVE_SNAPSHOT__
   })
 
   it('adopts the path chosen for an untitled document', async() => {

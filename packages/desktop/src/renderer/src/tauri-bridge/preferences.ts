@@ -512,15 +512,28 @@ export const pickFolderPreference = async(
   dispatchLocal: DispatchLocal,
   preset?: string
 ): Promise<void> => {
+  // A typed path cannot authorize a directory; these settings must be picked
+  // through the native dialog so Rust records the selection.
+  if (preset && (key === 'imageFolderPath' || key === 'defaultDirectoryToOpen')) {
+    preset = undefined
+  }
   let chosen = preset
   if (!chosen) {
-    const current = await getStoredPreference(key)
-    const selected = await showOpenDialog({
-      directory: true,
-      defaultPath: typeof current === 'string' && current ? current : undefined
-    })
-    if (typeof selected !== 'string') return
-    chosen = selected
+    if (key === 'imageFolderPath' || key === 'defaultDirectoryToOpen') {
+      // Rust records the native selection; preferences.json alone is not an
+      // authorization source.
+      const command = key === 'imageFolderPath' ? 'pick_image_folder' : 'pick_project_folder'
+      chosen = await invoke<string | null>(command) ?? undefined
+      if (!chosen) return
+    } else {
+      const current = await getStoredPreference(key)
+      const selected = await showOpenDialog({
+        directory: true,
+        defaultPath: typeof current === 'string' && current ? current : undefined
+      })
+      if (typeof selected !== 'string') return
+      chosen = selected
+    }
   }
 
   const at = await setStoredPreferences({ [key]: chosen })

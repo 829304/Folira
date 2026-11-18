@@ -24,6 +24,8 @@ export interface ImageUploadTask {
   alt: string
   title: string
   localImage: ImageUploadSource
+  /** Original paste/drop source, kept for recovery when the local copy vanishes. */
+  fallbackImage?: ImageUploadSource
   /** Absolute path when the local copy succeeded. */
   localSrc: string
   /** Relative path written into Markdown for project-internal attachments. */
@@ -175,6 +177,29 @@ const replaceTargetImage = (
   return `${markdown.slice(0, start)}${replacement}${markdown.slice(end)}`
 }
 
+const readAsDataUrl = (file: File): Promise<string | null> =>
+  new Promise((resolve) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null)
+    reader.onerror = () => resolve(null)
+    reader.readAsDataURL(file)
+  })
+
+/** Preserve an embedded copy when the temp attachment disappeared. */
+const embeddedImageFallback = async(task: ImageUploadTask): Promise<string | null> => {
+  const source = task.fallbackImage
+  if (typeof source === 'string') {
+    if (source.startsWith('data:')) return source
+    const candidate = window.path.isAbsolute(source)
+      ? source
+      : window.path.join(window.path.dirname(task.docPathname), source)
+    if (await window.fileUtils.pathExists(candidate)) return candidate
+    return null
+  }
+  if (typeof File !== 'undefined' && source instanceof File) return readAsDataUrl(source)
+  return null
+}
+
 const taskSource = (task: ImageUploadTask): string | null => {
   if (task.status === 'ready') return task.finalSrc ?? task.localSrc
   if (
@@ -219,13 +244,23 @@ export const materializePendingImageLocalsForSave = async(
     if (!markdown.includes(`![${task.targetId}]`)) continue
     let src = taskSource(task)
     if (!src) continue
-    if (task.status !== 'ready' && task.localSrc) {
+    let attachmentMissing = false
+    let copySource = task.localSrc
+    if (task.status !== 'ready' && task.localSrc && !(await window.fileUtils.pathExists(task.localSrc))) {
+      const fallback = await embeddedImageFallback(task)
+      if (fallback) {
+        src = fallback
+        if (fallback.startsWith('data:')) attachmentMissing = true
+        else copySource = fallback
+      }
+    }
+    if (!attachmentMissing && task.status !== 'ready' && copySource) {
       const oldDir = task.docPathname ? window.path.dirname(task.docPathname) : null
       if (!oldDir || window.path.resolve(oldDir) !== window.path.resolve(targetDir)) {
         try {
           // Content-addressed name: an existing same-named file with different
           // bytes is never silently reused, and identical bytes deduplicate.
-          const rawBytes = await window.fileUtils.readFile(task.localSrc) as unknown
+          const rawBytes = await window.fileUtils.readFile(copySource) as unknown
           const bytes = rawBytes instanceof Uint8Array
             ? rawBytes
             : rawBytes instanceof ArrayBuffer
@@ -237,19 +272,19 @@ export const materializePendingImageLocalsForSave = async(
             !task.localMarkdownSrc.startsWith('..')
             ? window.path.dirname(task.localMarkdownSrc)
             : 'assets'
-          const fileName = `${hash}-${window.path.basename(task.localSrc)}`
+          const fileName = `${hash}-${window.path.basename(copySource)}`
           const relativeCandidate = baseDir && baseDir !== '.' ? window.path.join(baseDir, fileName) : fileName
           const targetFile = window.path.join(targetDir, relativeCandidate)
           await window.fileUtils.ensureDir(window.path.dirname(targetFile))
           if (!(await window.fileUtils.pathExists(targetFile))) {
-            await window.fileUtils.copy(task.localSrc, targetFile)
+            await window.fileUtils.copy(copySource, targetFile)
           }
           await allowLocalImageCopy(targetFile)
           src = relativeCandidate
         } catch {
-          // Copy failure is not fatal for the save; an absolute source still
-          // opens on this machine, unlike a link resolving into the old folder.
-          src = task.localSrc
+          // Prefer the original embedded image so a deleted temp attachment
+          // does not turn a still-usable picture into a dead link.
+          src = (await embeddedImageFallback(task)) ?? task.localSrc
         }
       }
     }

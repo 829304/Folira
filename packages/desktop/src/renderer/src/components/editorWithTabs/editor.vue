@@ -134,7 +134,6 @@ import {
   allowImageFile,
   allowLocalImageCopy,
   setImageAccessRoots,
-  syncImageAccessPreferences
 } from '@/tauri-bridge/image-access'
 import {
   beginImageUploadRetry,
@@ -156,6 +155,7 @@ import { DEFAULT_THEME_ID } from '@/util/themeSelection'
 import { getTheme } from '@/util/themeColor'
 import { usePreferencesStore } from '@/store/preferences'
 import { useEditorStore } from '@/store/editor'
+import { getOptionsFromState } from '@/store/help'
 import { useProjectStore } from '@/store/project'
 import { storeToRefs } from 'pinia'
 import { useI18n } from 'vue-i18n'
@@ -338,13 +338,6 @@ const refreshImageAccess = async (): Promise<void> => {
 }
 watch(imageAccessRoots, () => {
   refreshImageAccess().catch(() => undefined)
-}, { immediate: true })
-watch(imageFolderPath, () => {
-  syncImageAccessPreferences().catch(() => undefined)
-  // Preference writes are debounced; re-read after persistence has landed.
-  setTimeout(() => {
-    syncImageAccessPreferences().catch(() => undefined)
-  }, 350)
 }, { immediate: true })
 const isShowClose = ref(false)
 const dialogTableVisible = ref(false)
@@ -1172,6 +1165,7 @@ const startTargetedImageUpload = async (options: {
     alt: options.alt,
     title: options.title,
     localImage,
+    fallbackImage: options.image,
     localSrc,
     localMarkdownSrc,
     docPathname: options.docPathname,
@@ -2311,8 +2305,21 @@ onMounted(() => {
   })
   ;(window as unknown as {
     __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
+    __FOLIRA_GET_TAB_SAVE_SNAPSHOT__?: (id: string) => {
+      markdown: string
+      options: ReturnType<typeof getOptionsFromState>
+    } | null
   }).__FOLIRA_GET_TAB_MARKDOWN__ = (id: string): string | null =>
     editorStore.tabs.find((tab) => tab.id === id)?.markdown ?? null
+  ;(window as unknown as {
+    __FOLIRA_GET_TAB_SAVE_SNAPSHOT__?: (id: string) => {
+      markdown: string
+      options: ReturnType<typeof getOptionsFromState>
+    } | null
+  }).__FOLIRA_GET_TAB_SAVE_SNAPSHOT__ = (id: string) => {
+    const tab = editorStore.tabs.find((candidate) => candidate.id === id)
+    return tab ? { markdown: tab.markdown, options: getOptionsFromState(tab) } : null
+  }
   refreshImageAccess().catch(() => undefined)
   // The last phase a user waits through: the engine has parsed the document
   // and put it on screen. Prints the renderer's startup line, once.

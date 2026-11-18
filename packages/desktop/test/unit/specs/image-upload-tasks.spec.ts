@@ -304,6 +304,8 @@ describe('image upload task state', () => {
   it('still saves when the pending attachment was deleted', async() => {
     const task = createImageUploadTask({
       ...taskInput('loading-deleted'),
+      localImage: 'data:image/png;base64,AAAA',
+      fallbackImage: 'data:image/png;base64,AAAA',
       localSrc: '/old/docs/assets/image.png',
       localMarkdownSrc: 'assets/image.png',
       docPathname: '/old/docs/note.md'
@@ -330,7 +332,76 @@ describe('image upload task state', () => {
       '/new/docs/note.md'
     )
 
-    expect(result).toBe('![](/old/docs/assets/image.png)\n')
+    expect(result).toBe('![](data:image/png;base64,AAAA)\n')
+  })
+
+  it('uses the original path when the local attachment was deleted', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-path-fallback'),
+      fallbackImage: '/pictures/original.png',
+      localSrc: '/old/docs/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      docPathname: '/old/docs/note.md'
+    })
+    task.status = 'uploading'
+    const w = window as unknown as {
+      fileUtils: {
+        pathExists: (path: string) => Promise<boolean>
+        readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
+      }
+    }
+    w.fileUtils = {
+      ...w.fileUtils,
+      pathExists: async(path: string) => path === '/pictures/original.png',
+      readFile: async(path: string) => {
+        if (path === '/pictures/original.png') return new Uint8Array([1, 2, 3])
+        throw new Error('missing attachment')
+      }
+    }
+
+    const result = await materializePendingImageLocalsForSave(
+      'tab-a',
+      '![loading-path-fallback](data:image/png;base64,AAAA)\n',
+      '/new/docs/note.md'
+    )
+
+    expect(result).toBe('![](assets/7037807198c22a7d2b0807371d763779a84fdfcf-original.png)\n')
+    expect(saveAsCopy).toHaveBeenCalledWith(
+      '/pictures/original.png',
+      '/new/docs/assets/7037807198c22a7d2b0807371d763779a84fdfcf-original.png'
+    )
+  })
+
+  it('uses the original path when a normal Save finds the attachment deleted', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-normal-fallback'),
+      fallbackImage: '/pictures/original.png',
+      localSrc: '/old/docs/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      docPathname: '/old/docs/note.md'
+    })
+    task.status = 'uploading'
+    const w = window as unknown as {
+      fileUtils: {
+        pathExists: (path: string) => Promise<boolean>
+        readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
+      }
+    }
+    w.fileUtils = {
+      ...w.fileUtils,
+      pathExists: async(path: string) => path === '/pictures/original.png',
+      readFile: async() => {
+        throw new Error('missing attachment')
+      }
+    }
+
+    const result = await materializePendingImageLocalsForSave(
+      'tab-a',
+      '![loading-normal-fallback](data:image/png;base64,AAAA)\n',
+      '/old/docs/note.md'
+    )
+
+    expect(result).toBe('![](/pictures/original.png)\n')
   })
 
   it('does not replace a marker inside a backtick span that crosses lines', () => {

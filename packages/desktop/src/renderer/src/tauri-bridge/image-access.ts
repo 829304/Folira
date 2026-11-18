@@ -46,16 +46,6 @@ export const allowImageFile = async(path: string): Promise<void> => {
   if (path) files.add(normalizePath(path))
 }
 
-/** Re-read the configured image folder inside Rust after it changes. */
-export const syncImageAccessPreferences = async(): Promise<void> => {
-  if (!('__TAURI_INTERNALS__' in window)) return
-  try {
-    await invoke('image_access_sync_preferences')
-  } catch (error) {
-    console.warn('[tauri-bridge] cannot sync the image folder:', error)
-  }
-}
-
 /** Authorize an app-created attachment (new userData/images folder included). */
 export const allowLocalImageCopy = async(path: string): Promise<void> => {
   if (!path) return

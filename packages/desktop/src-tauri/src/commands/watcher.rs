@@ -230,8 +230,18 @@ pub fn watch_project(
 
 #[tauri::command]
 pub fn unwatch_project(app: AppHandle) {
-    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.record_project(None);
+    // Startup can release a project before any watch was armed (restored
+    // buffered state, or a session with no project). That must not revoke a
+    // registry-restored native project root that is still being used.
+    let had_active = active_watcher()
+        .lock()
+        .map(|active| active.is_some())
+        .unwrap_or(false);
+    if had_active {
+        if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+            access.record_project(None);
+        }
+        super::image_access::forget_project();
     }
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;

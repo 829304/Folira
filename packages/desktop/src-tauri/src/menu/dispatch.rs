@@ -95,6 +95,7 @@ fn open_file<R: Runtime>(app: &AppHandle<R>) {
             if let Some(access) = handle.try_state::<crate::commands::image_access::ImageAccess>() {
                 access.authorize_document(&path.to_string_lossy());
             }
+            crate::commands::image_access::remember_document(&path);
             let preferred_eol = if cfg!(windows) { "crlf" } else { "lf" };
             match crate::commands::markdown::load_markdown(
                 &path.to_string_lossy(),
@@ -119,6 +120,7 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>) {
         if let Some(access) = handle.try_state::<crate::commands::image_access::ImageAccess>() {
             access.record_project(Some(&path.to_string_lossy()));
         }
+        crate::commands::image_access::remember_project(&path);
         emit(&handle, "mt::open-directory", json!(path.to_string_lossy()));
     });
 }

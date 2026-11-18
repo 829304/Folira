@@ -17,6 +17,9 @@ struct ImageAccessState {
     native_documents: HashSet<PathBuf>,
     open_files: HashSet<PathBuf>,
     open_roots: Vec<PathBuf>,
+    /// Native Save-As target directories, kept apart from tab roots so a
+    /// subsequent watch_open_files refresh cannot revoke them.
+    save_roots: Vec<PathBuf>,
     project_roots: Vec<PathBuf>,
     config_roots: Vec<PathBuf>,
     data_roots: Vec<PathBuf>,
@@ -172,8 +175,8 @@ impl ImageAccess {
             return;
         };
         if let Ok(mut state) = self.state.write() {
-            if !state.open_roots.contains(&canonical) {
-                state.open_roots.push(canonical);
+            if !state.save_roots.contains(&canonical) {
+                state.save_roots.push(canonical);
             }
         }
     }
@@ -201,6 +204,7 @@ impl ImageAccess {
         let roots = state
             .open_roots
             .iter()
+            .chain(state.save_roots.iter())
             .chain(state.project_roots.iter())
             .chain(state.config_roots.iter())
             .chain(state.data_roots.iter());
@@ -241,41 +245,6 @@ fn path_is_under(path: &Path, root: &Path) -> bool {
     path.starts_with(root)
 }
 
-/// Read the configured image folder from the app's own preferences file.
-///
-/// The renderer cannot nominate a directory here; it can only ask Rust to
-/// re-read the setting the user already persisted.
-#[tauri::command]
-pub fn image_access_sync_preferences(app: AppHandle) -> Result<(), String> {
-    let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
-        return Ok(());
-    };
-    let Ok(contents) = std::fs::read_to_string(data.preferences()) else {
-        return Ok(());
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
-        return Ok(());
-    };
-    let Some(folder) = value.get("imageFolderPath").and_then(|value| value.as_str()) else {
-        return Ok(());
-    };
-    let prefix = folder.split("${filename}").next().unwrap_or(folder);
-    let candidate = if folder.contains("${filename}") {
-        // `/pictures/${filename}` authorizes the configured parent folder, not
-        // the whole placeholder expression.
-        Path::new(prefix)
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from(prefix))
-    } else {
-        PathBuf::from(folder)
-    };
-    if candidate.is_absolute() {
-        app.state::<ImageAccess>().record_config_root(Some(&candidate));
-    }
-    Ok(())
-}
-
 /// Authorize a file the native dialog actually returned.
 #[tauri::command]
 pub async fn pick_image_path(app: AppHandle) -> Option<String> {
@@ -292,6 +261,7 @@ pub async fn pick_image_path(app: AppHandle) -> Option<String> {
     let path = file.into_path().ok()?;
     let access = app.state::<ImageAccess>();
     access.allow_file(&path).ok()?;
+    remember_file(&path);
     Some(path.to_string_lossy().into_owned())
 }
 
@@ -335,6 +305,7 @@ pub async fn pick_markdown_file(app: AppHandle) -> Option<String> {
     let path = file.into_path().ok()?;
     app.state::<ImageAccess>()
         .authorize_document(&path.to_string_lossy());
+    remember_document(&path);
     Some(path.to_string_lossy().into_owned())
 }
 
@@ -346,52 +317,21 @@ pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
     let folder = app.dialog().file().blocking_pick_folder()?;
     let path = folder.into_path().ok()?;
     app.state::<ImageAccess>().record_project(Some(&path.to_string_lossy()));
+    remember_project(&path);
     Some(path.to_string_lossy().into_owned())
 }
 
-/// Re-authorize the project recorded in the app's own session snapshot.
+/// Native image-folder picker: this is the only way the settings path gets a
+/// config root, so rewriting preferences.json cannot authorize a directory.
 #[tauri::command]
-pub fn image_access_restore_session_project(app: AppHandle) -> Result<(), String> {
-    let Some(data) = app.try_state::<crate::paths::DataRoot>() else {
-        return Ok(());
-    };
-    let preferences = std::fs::read_to_string(data.preferences())
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-    let start_up = preferences
-        .as_ref()
-        .and_then(|value| value.get("startUpAction"))
-        .and_then(|value| value.as_str())
-        .unwrap_or("restoreAll");
-    // Mirror resolveStartupPlan in the renderer: the session decides the
-    // project for restore/open-last-folder, `folder` uses the configured
-    // default, and `blank` selects neither.
-    let use_session_project = matches!(start_up, "restoreAll" | "openLastFolder" | "lastSession");
-    if use_session_project {
-        if let Ok(contents) = std::fs::read_to_string(data.dir.join("session.json")) {
-            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) {
-                if let Some(project) = value.get("project").and_then(|value| value.as_str()) {
-                    app.state::<ImageAccess>().record_project(Some(project));
-                }
-                if start_up == "restoreAll" {
-                    if let Some(tabs) = value.get("tabs").and_then(|value| value.as_array()) {
-                        for tab in tabs.iter().filter_map(|tab| tab.as_str()) {
-                            app.state::<ImageAccess>().authorize_document(tab);
-                        }
-                    }
-                }
-            }
-        }
-    } else if start_up == "folder" {
-        if let Some(directory) = preferences
-            .as_ref()
-            .and_then(|value| value.get("defaultDirectoryToOpen"))
-            .and_then(|value| value.as_str())
-        {
-            app.state::<ImageAccess>().record_project(Some(directory));
-        }
-    }
-    Ok(())
+pub async fn pick_image_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let folder = app.dialog().file().blocking_pick_folder()?;
+    let path = folder.into_path().ok()?;
+    app.state::<ImageAccess>().record_config_root(Some(&path));
+    remember_image_folder(&path);
+    Some(path.to_string_lossy().into_owned())
 }
 
 /// Native Save As: the dialog selection authorizes its own directory.
@@ -424,6 +364,7 @@ pub async fn pick_save_path(
     let path = file.into_path().ok()?;
     if let Some(parent) = path.parent() {
         app.state::<ImageAccess>().record_directory(parent);
+        remember_save_dir(parent);
     }
     Some(path.to_string_lossy().into_owned())
 }
@@ -483,6 +424,277 @@ fn error_response(status: StatusCode, detail: &str) -> Response<Vec<u8>> {
         .body(detail.as_bytes().to_vec())
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
+
+/// Native selections remembered outside the renderer's writable files.
+///
+/// Windows DPAPI encrypts a small grant file under the current user. The
+/// renderer can overwrite or delete the file but cannot produce a valid blob,
+/// so session/preferences rewrites cannot authorize directories after restart.
+#[cfg(windows)]
+mod native_store {
+    use super::ImageAccess;
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Security::Cryptography::{
+        CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
+    };
+    use windows_sys::Win32::Foundation::LocalFree;
+
+    static STATE_DIR: OnceLock<PathBuf> = OnceLock::new();
+    const ENTROPY: &[u8] = b"Folira.ImageAccess.v1";
+
+    #[derive(Default, Serialize, Deserialize)]
+    struct NativeState {
+        #[serde(default)]
+        project: Option<String>,
+        #[serde(default)]
+        documents: Vec<String>,
+        #[serde(default)]
+        image_folder: Option<String>,
+        #[serde(default)]
+        save_dirs: Vec<String>,
+        #[serde(default)]
+        files: Vec<String>,
+    }
+
+    fn state_path() -> Option<PathBuf> {
+        STATE_DIR
+            .get()
+            .map(|dir| dir.join("image-access-state.bin"))
+    }
+
+    fn protect(data: &[u8]) -> Option<Vec<u8>> {
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: data.len() as u32,
+            pbData: data.as_ptr() as *mut u8,
+        };
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: ENTROPY.len() as u32,
+            pbData: ENTROPY.as_ptr() as *mut u8,
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptProtectData(
+                &input,
+                std::ptr::null(),
+                &entropy,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pbData.is_null() {
+            return None;
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+        unsafe { LocalFree(output.pbData as *mut std::ffi::c_void) };
+        Some(bytes)
+    }
+
+    fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+        let input = CRYPT_INTEGER_BLOB {
+            cbData: data.len() as u32,
+            pbData: data.as_ptr() as *mut u8,
+        };
+        let entropy = CRYPT_INTEGER_BLOB {
+            cbData: ENTROPY.len() as u32,
+            pbData: ENTROPY.as_ptr() as *mut u8,
+        };
+        let mut output = CRYPT_INTEGER_BLOB {
+            cbData: 0,
+            pbData: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            CryptUnprotectData(
+                &input,
+                std::ptr::null_mut(),
+                &entropy,
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                &mut output,
+            )
+        };
+        if ok == 0 || output.pbData.is_null() {
+            return None;
+        }
+        let bytes =
+            unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec() };
+        unsafe { LocalFree(output.pbData as *mut std::ffi::c_void) };
+        Some(bytes)
+    }
+
+    fn load() -> NativeState {
+        let Some(path) = state_path() else {
+            return NativeState::default();
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return NativeState::default();
+        };
+        unprotect(&bytes)
+            .and_then(|plain| serde_json::from_slice(&plain).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(state: &NativeState) {
+        let Some(path) = state_path() else {
+            return;
+        };
+        let Ok(plain) = serde_json::to_vec(state) else {
+            return;
+        };
+        let Some(sealed) = protect(&plain) else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, sealed);
+    }
+
+    pub fn init(dir: &Path) {
+        let _ = STATE_DIR.set(dir.to_path_buf());
+    }
+
+    pub fn remember_project(path: &Path) {
+        let mut state = load();
+        let next = path.to_string_lossy().into_owned();
+        if state.project.as_deref() != Some(next.as_str()) {
+            state.project = Some(next);
+            save(&state);
+        }
+    }
+
+    pub fn remember_document(path: &Path) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return;
+        };
+        if !super::is_markdown_file(&canonical) {
+            return;
+        }
+        let next = canonical.to_string_lossy().into_owned();
+        let mut state = load();
+        if state.documents.iter().any(|entry| entry == &next) {
+            return;
+        }
+        state.documents.insert(0, next);
+        state.documents.truncate(64);
+        save(&state);
+    }
+
+    pub fn remember_image_folder(path: &Path) {
+        let mut state = load();
+        state.image_folder = Some(path.to_string_lossy().into_owned());
+        save(&state);
+    }
+
+    pub fn remember_file(path: &Path) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return;
+        };
+        if !super::is_image_path(&canonical) {
+            return;
+        }
+        let next = canonical.to_string_lossy().into_owned();
+        let mut state = load();
+        if state.files.iter().any(|entry| entry == &next) {
+            return;
+        }
+        state.files.insert(0, next);
+        state.files.truncate(64);
+        save(&state);
+    }
+
+    pub fn remember_save_dir(path: &Path) {
+        let next = path.to_string_lossy().into_owned();
+        let mut state = load();
+        if state.save_dirs.iter().any(|entry| entry == &next) {
+            return;
+        }
+        state.save_dirs.insert(0, next);
+        state.save_dirs.truncate(32);
+        save(&state);
+    }
+
+    pub fn forget_project() {
+        let mut state = load();
+        if state.project.is_some() {
+            state.project = None;
+            save(&state);
+        }
+    }
+
+    pub fn restore(access: &ImageAccess, allow_project: bool, allow_documents: bool) {
+        let state = load();
+        if allow_project {
+            if let Some(project) = state.project.as_deref() {
+                access.record_project(Some(project));
+            }
+        }
+        if allow_documents {
+            // The renderer owns session.json, so it can only *select* among
+            // documents Rust remembered from native opens; it cannot add one.
+            let session_tabs = std::fs::read_to_string(
+                STATE_DIR.get().map(|dir| dir.join("session.json")).unwrap_or_default(),
+            )
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("tabs").and_then(|tabs| tabs.as_array()).cloned())
+            .unwrap_or_default();
+            for tab in session_tabs.iter().filter_map(|tab| tab.as_str()) {
+                let Ok(canonical) = std::fs::canonicalize(tab) else {
+                    continue;
+                };
+                let remembered = state.documents.iter().any(|document| {
+                    std::fs::canonicalize(document)
+                        .map(|candidate| candidate == canonical)
+                        .unwrap_or(false)
+                });
+                if remembered {
+                    access.authorize_document(tab);
+                }
+            }
+        }
+        if let Some(folder) = state.image_folder.as_deref() {
+            access.record_config_root(Some(Path::new(folder)));
+        }
+        for directory in &state.save_dirs {
+            access.record_directory(Path::new(directory));
+        }
+        for file in &state.files {
+            let _ = access.allow_file(Path::new(file));
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use native_store::{
+    forget_project, init, remember_document, remember_image_folder, remember_project,
+    remember_file, remember_save_dir, restore,
+};
+
+#[cfg(not(windows))]
+pub fn init(_dir: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_project(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_document(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_image_folder(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_file(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_save_dir(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn forget_project() {}
+#[cfg(not(windows))]
+pub fn restore(_access: &ImageAccess, _allow_project: bool, _allow_documents: bool) {}
 
 #[cfg(test)]
 mod tests {
@@ -581,6 +793,55 @@ mod tests {
         access.record_open_files(&[document.to_string_lossy().into_owned()]);
         assert!(!access.allows(&image));
 
+        access.record_open_file(document.to_string_lossy().as_ref());
+        access.record_open_files(&[document.to_string_lossy().into_owned()]);
+        assert!(access.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dpapi_restore_authorizes_native_project() {
+        let dir = scratch("registry-restore");
+        let image = dir.join("image.png");
+        fs::write(&image, [1u8]).unwrap();
+        super::init(&dir);
+        super::remember_project(&dir);
+        let document = dir.join("note.md");
+        fs::write(&document, b"# note").unwrap();
+        let session = dir.join("session.json");
+        fs::write(
+            &session,
+            serde_json::json!({"version": 1, "tabs": [document.to_string_lossy()]})
+                .to_string(),
+        )
+        .unwrap();
+        super::remember_document(&document);
+
+        let blocked = ImageAccess::default();
+        super::restore(&blocked, false, false);
+        assert!(!blocked.allows(&image));
+        let access = ImageAccess::default();
+        super::restore(&access, true, false);
+        assert!(access.allows(&image));
+        let tabs = ImageAccess::default();
+        super::restore(&tabs, false, true);
+        assert!(tabs.allows(&image));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_as_directory_survives_open_file_refresh() {
+        let dir = scratch("save-root");
+        let save_dir = dir.join("new");
+        fs::create_dir_all(&save_dir).unwrap();
+        let image = save_dir.join("image.png");
+        fs::write(&image, [1u8]).unwrap();
+        let document = dir.join("note.md");
+        fs::write(&document, b"# note").unwrap();
+
+        let access = ImageAccess::default();
+        access.record_directory(&save_dir);
         access.record_open_file(document.to_string_lossy().as_ref());
         access.record_open_files(&[document.to_string_lossy().into_owned()]);
         assert!(access.allows(&image));

@@ -256,9 +256,9 @@ const saveDocumentNow = async(
   dispatchLocal: DispatchLocal,
   forceDialog = false
 ): Promise<string | null> => {
-  const { id, pathname, options } = file
-  let { markdown: rawMarkdown } = file
-  const needsConversion = !isUtf8Encoding(options?.encoding)
+  const { id, pathname } = file
+  let { markdown: rawMarkdown, options } = file
+  let needsConversion = !isUtf8Encoding(options?.encoding)
   let startRevision = options?.revision ?? currentDocumentRevision(id)
   let startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)
   // A queued request superseded by a newer save path/encoding is simply stale;
@@ -300,16 +300,24 @@ const saveDocumentNow = async(
   }
 
   // Save As can keep its dialog open long enough for an upload to finish and
-  // bump the tab revision. Read the live snapshot and revision together after
-  // the target path is known; an old snapshot must not win the race.
+  // bump the tab revision. Take Markdown, save options (including historyId)
+  // and both revisions from one live snapshot after the target path is known;
+  // an old snapshot must not win the race.
   if (!overwrite || filePath !== pathname) {
-    const liveMarkdown = (window as unknown as {
-      __FOLIRA_GET_TAB_MARKDOWN__?: (id: string) => string | null
-    }).__FOLIRA_GET_TAB_MARKDOWN__?.(id)
-    if (typeof liveMarkdown === 'string') {
-      rawMarkdown = liveMarkdown
-      startRevision = currentDocumentRevision(id)
-      startStateRevision = currentDocumentStateRevision(id)
+    const liveSnapshot = (window as unknown as {
+      __FOLIRA_GET_TAB_SAVE_SNAPSHOT__?: (id: string) => {
+        markdown: string
+        options?: typeof options
+      } | null
+    }).__FOLIRA_GET_TAB_SAVE_SNAPSHOT__?.(id)
+    if (liveSnapshot) {
+      rawMarkdown = liveSnapshot.markdown
+      if (liveSnapshot.options) {
+        options = liveSnapshot.options
+        needsConversion = !isUtf8Encoding(options?.encoding)
+      }
+      startRevision = options?.revision ?? currentDocumentRevision(id)
+      startStateRevision = options?.stateRevision ?? currentDocumentStateRevision(id)
     }
   }
 

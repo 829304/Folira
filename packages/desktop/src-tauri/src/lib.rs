@@ -103,6 +103,17 @@ pub fn run() {
 
             let image_root = data.dir.join("images");
             app.manage(commands::image_access::ImageAccess::default());
+            commands::image_access::init(&data.dir);
+            let start_up = std::fs::read_to_string(data.preferences())
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|value| value.get("startUpAction").and_then(|value| value.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| "restoreAll".to_string());
+            commands::image_access::restore(
+                &app.state::<commands::image_access::ImageAccess>(),
+                start_up != "blank",
+                start_up == "restoreAll",
+            );
             window::create(&handle, &data)?;
             startup::trace("window created");
             app.manage(data);
@@ -126,6 +137,22 @@ pub fn run() {
             // A window quit while maximized or full-screen reports the screen
             // instead of the rectangle the user chose, so keep the last
             // free-floating one current as it changes.
+            // The OS drag source is the user's selection, so a dropped
+            // Markdown document may authorize its own directory, and a dropped
+            // image is an explicit file selection (never a renderer claim).
+            tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) => {
+                if let Some(access) = window
+                    .app_handle()
+                    .try_state::<commands::image_access::ImageAccess>()
+                {
+                    for path in paths {
+                        access.authorize_document(&path.to_string_lossy());
+                        let _ = access.allow_file(path);
+                        commands::image_access::remember_document(path);
+                        commands::image_access::remember_file(path);
+                    }
+                }
+            }
             tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => window::track(window),
             // The editor is the first window a quit closes; once it is gone the
             // rest of the quit continues here.
@@ -196,13 +223,12 @@ pub fn run() {
             commands::paths::is_image,
             commands::paths::is_same_path,
             // Preview/upload authorization for local images
-            commands::image_access::image_access_sync_preferences,
             commands::image_access::image_access_allow_local_copy,
             commands::image_access::pick_image_path,
+            commands::image_access::pick_image_folder,
             commands::image_access::pick_markdown_file,
             commands::image_access::pick_save_path,
             commands::image_access::pick_project_folder,
-            commands::image_access::image_access_restore_session_project,
             // cmd::*
             commands::cmd::command_exists,
             commands::cmd::pandoc_to_markdown,
