@@ -112,14 +112,7 @@ pub fn run() {
                 .and_then(|value| value.get("startUpAction"))
                 .and_then(|value| value.as_str())
                 .unwrap_or("restoreAll");
-            // Match resolveStartupPlan in the renderer: retired/unknown modes
-            // restore the session, not nothing.
-            let start_up = match start_up {
-                "lastSession" | "restoreAll" => "restoreAll",
-                "openLastFolder" => "openLastFolder",
-                "folder" => "folder",
-                _ => "restoreAll",
-            };
+            let start_up = commands::image_access::normalize_startup_action(start_up);
             let expected_project = match start_up {
                 "folder" => preferences
                     .as_ref()

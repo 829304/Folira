@@ -193,6 +193,15 @@ fn handle_event(app: &AppHandle, event: Event) {
 }
 
 /// Watch `path` recursively, replacing any previous watch.
+/// Activate a project root only when it was a native selection, the startup
+/// default, or a command-line directory of this process. Kept separate from
+/// watcher setup so the authorization does not depend on notify succeeding.
+fn activate_project_access(access: &super::image_access::ImageAccess, path: &str) {
+    if super::image_access::promote_project(std::path::Path::new(path)) {
+        access.record_project(Some(path));
+    }
+}
+
 #[tauri::command]
 pub fn watch_project(
     app: AppHandle,
@@ -202,6 +211,13 @@ pub fn watch_project(
     let root = std::path::PathBuf::from(&path);
     if !root.is_dir() {
         return Err(format!("Not a directory: {path}"));
+    }
+
+    // The renderer has already scanned this directory and is about to show the
+    // tree. Activate a trusted root before starting the watcher: a failed live
+    // watch must not leave an opened project without image access.
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        activate_project_access(&access, &path);
     }
 
     *tree_exclusions().lock().map_err(|e| e.to_string())? = glob::compile(&exclusions);
@@ -225,14 +241,7 @@ pub fn watch_project(
     // alive past the end of this call.
     let mut active = active_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
-    // The project actually opened; only now may a trusted native/CLI/default
-    // directory become the current project and grant image access.
-    if super::image_access::promote_project(&root) {
-        if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-            access.record_project(Some(&path));
-        }
-    }
-    Ok(())
+Ok(())
 }
 
 #[tauri::command]
@@ -364,6 +373,23 @@ mod tests {
         assert!(!is_ignored(Path::new("/p/src/readme.md")));
         // The tree shows dot-directories, so their events matter.
         assert!(!is_ignored(Path::new("/p/.github/workflow.md")));
+    }
+
+    #[test]
+    fn activation_does_not_depend_on_watcher_setup() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("watcher-activation");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let image = dir.join("image.png");
+        std::fs::write(&image, [1u8]).unwrap();
+        super::super::image_access::remember_trusted_directory(&dir);
+
+        let access = super::super::image_access::ImageAccess::default();
+        super::activate_project_access(&access, &dir.to_string_lossy());
+        assert!(access.allowed_upload_path(&image).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

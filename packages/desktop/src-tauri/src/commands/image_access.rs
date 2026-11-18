@@ -438,6 +438,44 @@ fn error_response(status: StatusCode, detail: &str) -> Response<Vec<u8>> {
         .unwrap_or_else(|_| Response::new(Vec::new()))
 }
 
+/// Match the renderer's `resolveStartupPlan`: retired modes restore the
+/// session, `blank` stays blank, and unknown values fall back to restoring.
+pub fn normalize_startup_action(action: &str) -> &'static str {
+    match action {
+        "folder" => "folder",
+        "openLastFolder" => "openLastFolder",
+        "blank" => "blank",
+        _ => "restoreAll",
+    }
+}
+
+/// Directories named by this launch's command line. These are one-shot
+/// credentials for the current process: after the project opens, only the
+/// current-project record is persisted.
+fn cli_trusted_dirs() -> &'static std::sync::Mutex<Vec<PathBuf>> {
+    static TRUSTED: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> =
+        std::sync::OnceLock::new();
+    TRUSTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub fn remember_trusted_directory(path: &Path) {
+    let Some(canonical) = canonical_dir(path) else {
+        return;
+    };
+    if let Ok(mut dirs) = cli_trusted_dirs().lock() {
+        if !dirs.contains(&canonical) {
+            dirs.push(canonical);
+        }
+    }
+}
+
+fn is_cli_trusted_directory(path: &Path) -> bool {
+    cli_trusted_dirs()
+        .lock()
+        .map(|dirs| dirs.contains(&path.to_path_buf()))
+        .unwrap_or(false)
+}
+
 /// Native selections remembered outside the renderer's writable files.
 ///
 /// Windows DPAPI encrypts a small grant file under the current user. The
@@ -473,9 +511,6 @@ mod native_store {
         save_dirs: Vec<String>,
         #[serde(default)]
         files: Vec<String>,
-        /// Directories named by the OS command line (first or second launch).
-        #[serde(default)]
-        trusted_dirs: Vec<String>,
     }
 
     fn state_path() -> Option<PathBuf> {
@@ -653,19 +688,6 @@ mod native_store {
         });
     }
 
-    pub fn remember_trusted_directory(path: &Path) {
-        let Some(canonical) = super::canonical_dir(path) else {
-            return;
-        };
-        let next = canonical.to_string_lossy().into_owned();
-        update(|state| {
-            if !state.trusted_dirs.iter().any(|entry| entry == &next) {
-                state.trusted_dirs.insert(0, next);
-                state.trusted_dirs.truncate(32);
-            }
-        });
-    }
-
     /// Activate a project root only when Rust can trace it to a native
     /// selection, the startup default, or an OS command-line directory. The
     /// renderer's watch_project call is just what tells us the project actually
@@ -684,9 +706,7 @@ mod native_store {
             };
             trusted = matches(&state.project)
                 || matches(&state.default_directory)
-                || state.trusted_dirs.iter().any(|directory| {
-                    super::canonical_dir(Path::new(directory)).is_some_and(|root| root == canonical)
-                });
+                || super::is_cli_trusted_directory(&canonical);
             if trusted {
                 state.project = Some(next);
             }
@@ -772,8 +792,7 @@ mod native_store {
 #[cfg(windows)]
 pub use native_store::{
     forget_project, init, remember_default_directory, remember_document, remember_file,
-    remember_image_folder, remember_project, remember_save_dir, remember_trusted_directory, promote_project,
-    restore,
+    remember_image_folder, remember_project, remember_save_dir, promote_project, restore,
 };
 
 #[cfg(not(windows))]
@@ -791,31 +810,11 @@ pub fn remember_file(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_save_dir(_path: &std::path::Path) {}
 #[cfg(not(windows))]
-fn trusted_dirs() -> &'static std::sync::Mutex<Vec<std::path::PathBuf>> {
-    static TRUSTED: std::sync::OnceLock<std::sync::Mutex<Vec<std::path::PathBuf>>> =
-        std::sync::OnceLock::new();
-    TRUSTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-#[cfg(not(windows))]
-pub fn remember_trusted_directory(path: &std::path::Path) {
-    let Some(canonical) = canonical_dir(path) else {
-        return;
-    };
-    if let Ok(mut dirs) = trusted_dirs().lock() {
-        if !dirs.contains(&canonical) {
-            dirs.push(canonical);
-        }
-    }
-}
-#[cfg(not(windows))]
 pub fn promote_project(path: &std::path::Path) -> bool {
     let Some(canonical) = canonical_dir(path) else {
         return false;
     };
-    trusted_dirs()
-        .lock()
-        .map(|dirs| dirs.contains(&canonical))
-        .unwrap_or(false)
+    is_cli_trusted_directory(&canonical)
 }
 #[cfg(not(windows))]
 pub fn forget_project() {}
@@ -836,6 +835,15 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create scratch dir");
         dir
+    }
+
+    #[test]
+    fn startup_actions_keep_blank_distinct() {
+        assert_eq!(super::normalize_startup_action("blank"), "blank");
+        assert_eq!(super::normalize_startup_action("folder"), "folder");
+        assert_eq!(super::normalize_startup_action("openLastFolder"), "openLastFolder");
+        assert_eq!(super::normalize_startup_action("lastSession"), "restoreAll");
+        assert_eq!(super::normalize_startup_action("unexpected"), "restoreAll");
     }
 
     #[test]

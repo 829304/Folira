@@ -416,7 +416,7 @@
         "zoom": "縮放"
       },
       "startup": {
-        "reauthorizeNote": "On macOS and Linux, after restart use File → Open Folder (or Open File) to re-authorize the project; this button only saves the startup preference.",
+        "reauthorizeNote": "在 macOS 和 Linux 上，重新啟動後請使用「檔案 → 開啟資料夾」重新授權整個專案，或使用「開啟檔案」僅授權該文件所在目錄；此按鈕只會儲存啟動偏好。",
         "title": "啟動",
         "layoutOptions": "版面配置選項",
         "startupFilesFolders": "啟動檔案/資料夾",
@@ -539,7 +539,7 @@
         "copyRelativeToFolder": "相對於資料夾",
         "relativeFolderName": "相對資料夾名稱",
         "filenameNote": "檔案名稱將自動產生。",
-        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
+        "reauthorizeNote": "在 macOS 和 Linux 上，重新啟動後請重新選擇此資料夾以重新授權本機圖片存取。"
       },
       "uploader": {
         "title": "圖片上傳器",

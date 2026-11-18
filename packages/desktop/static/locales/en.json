@@ -416,7 +416,7 @@
         "zoom": "Zoom"
       },
       "startup": {
-        "reauthorizeNote": "On macOS and Linux, after restart use File → Open Folder (or Open File) to re-authorize the project; this button only saves the startup preference.",
+        "reauthorizeNote": "On macOS and Linux, after restart use File → Open Folder to re-authorize the whole project, or Open File to authorize only that document's directory; this button only saves the startup preference.",
         "title": "Startup Options",
         "layoutOptions": "Layout Options",
         "startupFilesFolders": "Startup Files/Folders",
