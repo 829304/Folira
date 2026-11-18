@@ -473,6 +473,9 @@ mod native_store {
         save_dirs: Vec<String>,
         #[serde(default)]
         files: Vec<String>,
+        /// Directories named by the OS command line (first or second launch).
+        #[serde(default)]
+        trusted_dirs: Vec<String>,
     }
 
     fn state_path() -> Option<PathBuf> {
@@ -650,6 +653,47 @@ mod native_store {
         });
     }
 
+    pub fn remember_trusted_directory(path: &Path) {
+        let Some(canonical) = super::canonical_dir(path) else {
+            return;
+        };
+        let next = canonical.to_string_lossy().into_owned();
+        update(|state| {
+            if !state.trusted_dirs.iter().any(|entry| entry == &next) {
+                state.trusted_dirs.insert(0, next);
+                state.trusted_dirs.truncate(32);
+            }
+        });
+    }
+
+    /// Activate a project root only when Rust can trace it to a native
+    /// selection, the startup default, or an OS command-line directory. The
+    /// renderer's watch_project call is just what tells us the project actually
+    /// opened; it cannot nominate a new root by itself.
+    pub fn promote_project(path: &Path) -> bool {
+        let Some(canonical) = super::canonical_dir(path) else {
+            return false;
+        };
+        let next = canonical.to_string_lossy().into_owned();
+        let mut trusted = false;
+        update(|state| {
+            let matches = |candidate: &Option<String>| {
+                candidate.as_deref().is_some_and(|candidate| {
+                    super::canonical_dir(Path::new(candidate)).is_some_and(|root| root == canonical)
+                })
+            };
+            trusted = matches(&state.project)
+                || matches(&state.default_directory)
+                || state.trusted_dirs.iter().any(|directory| {
+                    super::canonical_dir(Path::new(directory)).is_some_and(|root| root == canonical)
+                });
+            if trusted {
+                state.project = Some(next);
+            }
+        });
+        trusted
+    }
+
     pub fn remember_save_dir(path: &Path) {
         let next = path.to_string_lossy().into_owned();
         update(|state| {
@@ -664,15 +708,27 @@ mod native_store {
         update(|state| state.project = None);
     }
 
-    pub fn restore(access: &ImageAccess, start_up: &str) {
+    pub fn restore(access: &ImageAccess, start_up: &str, expected_project: Option<&str>) {
         let state = load();
         let project = match start_up {
             "folder" => state.default_directory.as_deref(),
             "restoreAll" | "openLastFolder" | "lastSession" => state.project.as_deref(),
             _ => None,
         };
-        if let Some(project) = project {
-            access.record_project(Some(project));
+        let expected = expected_project
+            .and_then(|path| super::canonical_dir(Path::new(path)))
+            .map(|path| path.to_string_lossy().into_owned());
+        let record = project.is_some_and(|project| {
+            let project = super::canonical_dir(Path::new(project))
+                .map(|path| path.to_string_lossy().into_owned());
+            project.is_some() && project == expected
+        });
+        if record {
+            if let Some(project) = project {
+                access.record_project(Some(project));
+            }
+        } else if project.is_some() {
+            eprintln!("[native_store] startup project does not match the native grant");
         }
         if start_up == "restoreAll" {
             // The renderer owns session.json, so it can only *select* among
@@ -716,7 +772,8 @@ mod native_store {
 #[cfg(windows)]
 pub use native_store::{
     forget_project, init, remember_default_directory, remember_document, remember_file,
-    remember_image_folder, remember_project, remember_save_dir, restore,
+    remember_image_folder, remember_project, remember_save_dir, remember_trusted_directory, promote_project,
+    restore,
 };
 
 #[cfg(not(windows))]
@@ -734,9 +791,36 @@ pub fn remember_file(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_save_dir(_path: &std::path::Path) {}
 #[cfg(not(windows))]
+fn trusted_dirs() -> &'static std::sync::Mutex<Vec<std::path::PathBuf>> {
+    static TRUSTED: std::sync::OnceLock<std::sync::Mutex<Vec<std::path::PathBuf>>> =
+        std::sync::OnceLock::new();
+    TRUSTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+#[cfg(not(windows))]
+pub fn remember_trusted_directory(path: &std::path::Path) {
+    let Some(canonical) = canonical_dir(path) else {
+        return;
+    };
+    if let Ok(mut dirs) = trusted_dirs().lock() {
+        if !dirs.contains(&canonical) {
+            dirs.push(canonical);
+        }
+    }
+}
+#[cfg(not(windows))]
+pub fn promote_project(path: &std::path::Path) -> bool {
+    let Some(canonical) = canonical_dir(path) else {
+        return false;
+    };
+    trusted_dirs()
+        .lock()
+        .map(|dirs| dirs.contains(&canonical))
+        .unwrap_or(false)
+}
+#[cfg(not(windows))]
 pub fn forget_project() {}
 #[cfg(not(windows))]
-pub fn restore(_access: &ImageAccess, _start_up: &str) {}
+pub fn restore(_access: &ImageAccess, _start_up: &str, _expected_project: Option<&str>) {}
 
 #[cfg(test)]
 mod tests {
@@ -862,13 +946,13 @@ mod tests {
         super::remember_document(&document);
 
         let blocked = ImageAccess::default();
-        super::restore(&blocked, "blank");
+        super::restore(&blocked, "blank", None);
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
-        super::restore(&access, "restoreAll");
+        super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()));
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
-        super::restore(&tabs, "restoreAll");
+        super::restore(&tabs, "restoreAll", Some(dir.to_string_lossy().as_ref()));
         assert!(tabs.allows(&image));
 
         // Startup mode chooses the matching record: `folder` uses the default
@@ -885,26 +969,36 @@ mod tests {
         super::remember_project(&project_dir);
 
         let folder = ImageAccess::default();
-        super::restore(&folder, "folder");
+        super::restore(&folder, "folder", Some(default_dir.to_string_lossy().as_ref()));
         assert!(folder.allows(&default_image));
         assert!(!folder.allows(&project_image));
 
         let restored = ImageAccess::default();
-        super::restore(&restored, "restoreAll");
+        super::restore(&restored, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
         assert!(restored.allows(&project_image));
         assert!(!restored.allows(&default_image));
 
+        // The renderer plan says A but the stored current project is B: do not
+        // authorize B, and let the actual A watch promote A to current.
+        let mismatched = ImageAccess::default();
+        super::restore(&mismatched, "restoreAll", Some(default_dir.to_string_lossy().as_ref()));
+        assert!(!mismatched.allows(&project_image));
+        assert!(super::promote_project(&default_dir));
+        let promoted = ImageAccess::default();
+        super::restore(&promoted, "restoreAll", Some(default_dir.to_string_lossy().as_ref()));
+        assert!(promoted.allows(&default_image));
+
         super::forget_project();
         let after_close = ImageAccess::default();
-        super::restore(&after_close, "restoreAll");
+        super::restore(&after_close, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
         assert!(!after_close.allows(&project_image));
         let still_default = ImageAccess::default();
-        super::restore(&still_default, "folder");
+        super::restore(&still_default, "folder", Some(default_dir.to_string_lossy().as_ref()));
         assert!(still_default.allows(&default_image));
 
         fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
         let corrupt = ImageAccess::default();
-        super::restore(&corrupt, "folder");
+        super::restore(&corrupt, "folder", Some(default_dir.to_string_lossy().as_ref()));
         assert!(!corrupt.allows(&default_image));
         let _ = fs::remove_dir_all(dir);
     }

@@ -84,8 +84,13 @@ pub fn take_pending_open_files(app: tauri::AppHandle) -> Vec<String> {
     let paths = drain_pending_open_files();
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
         for path in &paths {
-            access.authorize_document(path);
-            super::image_access::remember_document(std::path::Path::new(path));
+            let candidate = std::path::Path::new(path);
+            if candidate.is_dir() {
+                super::image_access::remember_trusted_directory(candidate);
+            } else {
+                access.authorize_document(path);
+                super::image_access::remember_document(candidate);
+            }
         }
     }
     paths
@@ -274,8 +279,13 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
             let paths = initial_paths_from_args();
             if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
                 for path in &paths {
-                    access.authorize_document(path);
-                    super::image_access::remember_document(std::path::Path::new(path));
+                    let candidate = std::path::Path::new(path);
+                    if candidate.is_dir() {
+                        super::image_access::remember_trusted_directory(candidate);
+                    } else {
+                        access.authorize_document(path);
+                        super::image_access::remember_document(candidate);
+                    }
                 }
             }
             crate::startup::trace("boot_info: initial paths collected");

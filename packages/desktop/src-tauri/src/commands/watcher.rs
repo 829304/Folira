@@ -225,6 +225,13 @@ pub fn watch_project(
     // alive past the end of this call.
     let mut active = active_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
+    // The project actually opened; only now may a trusted native/CLI/default
+    // directory become the current project and grant image access.
+    if super::image_access::promote_project(&root) {
+        if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+            access.record_project(Some(&path));
+        }
+    }
     Ok(())
 }
 

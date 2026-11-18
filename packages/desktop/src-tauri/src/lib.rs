@@ -104,21 +104,38 @@ pub fn run() {
             let image_root = data.dir.join("images");
             app.manage(commands::image_access::ImageAccess::default());
             commands::image_access::init(&data.dir);
-            let start_up = std::fs::read_to_string(data.preferences())
+            let preferences = std::fs::read_to_string(data.preferences())
                 .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .and_then(|value| value.get("startUpAction").and_then(|value| value.as_str()).map(str::to_owned))
-                .unwrap_or_else(|| "restoreAll".to_string());
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+            let start_up = preferences
+                .as_ref()
+                .and_then(|value| value.get("startUpAction"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("restoreAll");
             // Match resolveStartupPlan in the renderer: retired/unknown modes
             // restore the session, not nothing.
-            let start_up = match start_up.as_str() {
-                "lastSession" => "restoreAll".to_string(),
-                "folder" | "openLastFolder" | "blank" | "restoreAll" => start_up,
-                _ => "restoreAll".to_string(),
+            let start_up = match start_up {
+                "lastSession" | "restoreAll" => "restoreAll",
+                "openLastFolder" => "openLastFolder",
+                "folder" => "folder",
+                _ => "restoreAll",
+            };
+            let expected_project = match start_up {
+                "folder" => preferences
+                    .as_ref()
+                    .and_then(|value| value.get("defaultDirectoryToOpen"))
+                    .and_then(|value| value.as_str())
+                    .map(str::to_owned),
+                "restoreAll" | "openLastFolder" => std::fs::read_to_string(data.dir.join("session.json"))
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                    .and_then(|value| value.get("project").and_then(|value| value.as_str()).map(str::to_owned)),
+                _ => None,
             };
             commands::image_access::restore(
                 &app.state::<commands::image_access::ImageAccess>(),
-                &start_up,
+                start_up,
+                expected_project.as_deref(),
             );
             window::create(&handle, &data)?;
             startup::trace("window created");
