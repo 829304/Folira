@@ -197,8 +197,8 @@ fn handle_event(app: &AppHandle, event: Event) {
 /// default, or a command-line directory of this process. Kept separate from
 /// watcher setup so the authorization does not depend on notify succeeding.
 fn activate_project_access(access: &super::image_access::ImageAccess, path: &str) {
-    if super::image_access::promote_project(std::path::Path::new(path)) {
-        access.record_project(Some(path));
+    if access.activate_pending_project(std::path::Path::new(path)) {
+        super::image_access::remember_project(std::path::Path::new(path));
     }
 }
 
@@ -255,7 +255,7 @@ pub fn unwatch_project(app: AppHandle) {
         .unwrap_or(false);
     if had_active {
         if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-            access.record_project(None);
+            access.forget_project();
         }
         super::image_access::forget_project();
     }
@@ -384,9 +384,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let image = dir.join("image.png");
         std::fs::write(&image, [1u8]).unwrap();
-        super::super::image_access::remember_trusted_directory(&dir);
-
         let access = super::super::image_access::ImageAccess::default();
+        access.remember_pending_directory(&dir);
         super::activate_project_access(&access, &dir.to_string_lossy());
         assert!(access.allowed_upload_path(&image).is_some());
         let _ = std::fs::remove_dir_all(dir);

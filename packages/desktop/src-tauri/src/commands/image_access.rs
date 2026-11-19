@@ -21,6 +21,13 @@ struct ImageAccessState {
     /// subsequent watch_open_files refresh cannot revoke them.
     save_roots: Vec<PathBuf>,
     project_roots: Vec<PathBuf>,
+    /// The path selected by the startup plan. It becomes a project root only
+    /// when `watch_project` reports that this exact directory opened.
+    pending_project: Option<PathBuf>,
+    /// Directories named by this process's command line. One-shot credentials;
+    /// removed as soon as one becomes the current project.
+    pending_project_dirs: Vec<PathBuf>,
+    current_project: Option<PathBuf>,
     config_roots: Vec<PathBuf>,
     data_roots: Vec<PathBuf>,
     files: HashSet<PathBuf>,
@@ -142,6 +149,75 @@ impl ImageAccess {
         }
     }
 
+    /// Defer a startup project until the renderer confirms it opened.
+    pub fn begin_startup_project(&self, root: &str) {
+        let Some(canonical) = canonical_dir(Path::new(root)) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            state.pending_project = Some(canonical);
+        }
+    }
+
+    /// Register a command-line directory for this process only.
+    pub fn remember_pending_directory(&self, path: &Path) {
+        let Some(canonical) = canonical_dir(path) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            if !state.pending_project_dirs.contains(&canonical) {
+                state.pending_project_dirs.push(canonical);
+            }
+        }
+    }
+
+    /// A native folder picker/menu selection is already a user action; it
+    /// becomes the current project immediately.
+    pub fn activate_project(&self, root: &str) {
+        let Some(canonical) = canonical_dir(Path::new(root)) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            state.project_roots = vec![canonical.clone()];
+            state.current_project = Some(canonical.clone());
+            state.pending_project = None;
+            state.pending_project_dirs.retain(|directory| directory != &canonical);
+        }
+    }
+
+    /// Confirm that a trusted startup/CLI directory actually opened. This is
+    /// the only place the renderer's `watch_project` call may extend the
+    /// allowlist, and the credential is consumed on success.
+    pub fn activate_pending_project(&self, path: &Path) -> bool {
+        let Some(canonical) = canonical_dir(path) else {
+            return false;
+        };
+        if let Ok(mut state) = self.state.write() {
+            let pending = state.pending_project.as_ref() == Some(&canonical);
+            let cli = state.pending_project_dirs.iter().any(|dir| dir == &canonical);
+            let current = state.current_project.as_ref() == Some(&canonical);
+            if !(pending || cli || current) {
+                return false;
+            }
+            state.project_roots = vec![canonical.clone()];
+            state.current_project = Some(canonical.clone());
+            if pending {
+                state.pending_project = None;
+            }
+            state.pending_project_dirs.retain(|directory| directory != &canonical);
+        }
+        true
+    }
+
+    pub fn forget_project(&self) {
+        if let Ok(mut state) = self.state.write() {
+            state.project_roots.clear();
+            state.current_project = None;
+            state.pending_project = None;
+            state.pending_project_dirs.clear();
+        }
+    }
+
     /// Replace the configured-image-folder grant read from preferences.
     pub fn record_config_root(&self, root: Option<&Path>) {
         let next = root.and_then(canonical_dir).into_iter().collect();
@@ -226,6 +302,33 @@ impl ImageAccess {
         let canonical = self.allowed_path(path)?;
         (canonical.is_file() && is_image_path(&canonical)).then_some(canonical)
     }
+
+    /// Exact files restored from the native grant. The renderer mirrors this
+    /// list so `imagePreviewSrc` can build a protocol URL after a restart.
+    pub fn granted_files(&self) -> Vec<String> {
+        self.state
+            .read()
+            .map(|state| {
+                state
+                    .files
+                    .iter()
+                    .map(|path| {
+                        let text = path.to_string_lossy();
+                        // Windows canonical paths carry the extended prefix;
+                        // the renderer's Markdown has the ordinary spelling.
+                        text.strip_prefix("\\\\?\\")
+                            .unwrap_or(&text)
+                            .to_string()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[tauri::command]
+pub fn image_access_files(app: AppHandle) -> Vec<String> {
+    app.state::<ImageAccess>().granted_files()
 }
 
 #[cfg(windows)]
@@ -329,7 +432,7 @@ pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
 
     let folder = app.dialog().file().blocking_pick_folder()?;
     let path = folder.into_path().ok()?;
-    app.state::<ImageAccess>().record_project(Some(&path.to_string_lossy()));
+    app.state::<ImageAccess>().activate_project(&path.to_string_lossy());
     remember_project(&path);
     Some(path.to_string_lossy().into_owned())
 }
@@ -447,33 +550,6 @@ pub fn normalize_startup_action(action: &str) -> &'static str {
         "blank" => "blank",
         _ => "restoreAll",
     }
-}
-
-/// Directories named by this launch's command line. These are one-shot
-/// credentials for the current process: after the project opens, only the
-/// current-project record is persisted.
-fn cli_trusted_dirs() -> &'static std::sync::Mutex<Vec<PathBuf>> {
-    static TRUSTED: std::sync::OnceLock<std::sync::Mutex<Vec<PathBuf>>> =
-        std::sync::OnceLock::new();
-    TRUSTED.get_or_init(|| std::sync::Mutex::new(Vec::new()))
-}
-
-pub fn remember_trusted_directory(path: &Path) {
-    let Some(canonical) = canonical_dir(path) else {
-        return;
-    };
-    if let Ok(mut dirs) = cli_trusted_dirs().lock() {
-        if !dirs.contains(&canonical) {
-            dirs.push(canonical);
-        }
-    }
-}
-
-fn is_cli_trusted_directory(path: &Path) -> bool {
-    cli_trusted_dirs()
-        .lock()
-        .map(|dirs| dirs.contains(&path.to_path_buf()))
-        .unwrap_or(false)
 }
 
 /// Native selections remembered outside the renderer's writable files.
@@ -688,32 +764,6 @@ mod native_store {
         });
     }
 
-    /// Activate a project root only when Rust can trace it to a native
-    /// selection, the startup default, or an OS command-line directory. The
-    /// renderer's watch_project call is just what tells us the project actually
-    /// opened; it cannot nominate a new root by itself.
-    pub fn promote_project(path: &Path) -> bool {
-        let Some(canonical) = super::canonical_dir(path) else {
-            return false;
-        };
-        let next = canonical.to_string_lossy().into_owned();
-        let mut trusted = false;
-        update(|state| {
-            let matches = |candidate: &Option<String>| {
-                candidate.as_deref().is_some_and(|candidate| {
-                    super::canonical_dir(Path::new(candidate)).is_some_and(|root| root == canonical)
-                })
-            };
-            trusted = matches(&state.project)
-                || matches(&state.default_directory)
-                || super::is_cli_trusted_directory(&canonical);
-            if trusted {
-                state.project = Some(next);
-            }
-        });
-        trusted
-    }
-
     pub fn remember_save_dir(path: &Path) {
         let next = path.to_string_lossy().into_owned();
         update(|state| {
@@ -738,17 +788,21 @@ mod native_store {
         let expected = expected_project
             .and_then(|path| super::canonical_dir(Path::new(path)))
             .map(|path| path.to_string_lossy().into_owned());
-        let record = project.is_some_and(|project| {
-            let project = super::canonical_dir(Path::new(project))
-                .map(|path| path.to_string_lossy().into_owned());
-            project.is_some() && project == expected
+        let trusted = expected.as_deref().is_some_and(|expected| {
+            [project, state.default_directory.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|candidate| {
+                    super::canonical_dir(Path::new(candidate))
+                        .is_some_and(|candidate| candidate.to_string_lossy() == expected)
+                })
         });
-        if record {
-            if let Some(project) = project {
-                access.record_project(Some(project));
+        if trusted {
+            if let Some(expected) = expected.as_deref() {
+                access.begin_startup_project(expected);
             }
-        } else if project.is_some() {
-            eprintln!("[native_store] startup project does not match the native grant");
+        } else if project.is_some() || expected.is_some() {
+            eprintln!("[native_store] startup project is not in the native grant");
         }
         if start_up == "restoreAll" {
             // The renderer owns session.json, so it can only *select* among
@@ -777,14 +831,20 @@ mod native_store {
                 }
             }
         }
-        if let Some(folder) = state.image_folder.as_deref() {
-            access.record_config_root(Some(Path::new(folder)));
+        if start_up != "blank" {
+            if let Some(folder) = state.image_folder.as_deref() {
+                access.record_config_root(Some(Path::new(folder)));
+            }
         }
-        for directory in &state.save_dirs {
-            access.record_directory(Path::new(directory));
-        }
-        for file in &state.files {
-            let _ = access.allow_file(Path::new(file));
+        // Save-As directories and ad-hoc files belong to the tab/session that
+        // used them, not to a blank or folder-only startup.
+        if start_up == "restoreAll" {
+            for directory in &state.save_dirs {
+                access.record_directory(Path::new(directory));
+            }
+            for file in &state.files {
+                let _ = access.allow_file(Path::new(file));
+            }
         }
     }
 }
@@ -792,7 +852,7 @@ mod native_store {
 #[cfg(windows)]
 pub use native_store::{
     forget_project, init, remember_default_directory, remember_document, remember_file,
-    remember_image_folder, remember_project, remember_save_dir, promote_project, restore,
+    remember_image_folder, remember_project, remember_save_dir, restore,
 };
 
 #[cfg(not(windows))]
@@ -809,15 +869,6 @@ pub fn remember_image_folder(_path: &std::path::Path) {}
 pub fn remember_file(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_save_dir(_path: &std::path::Path) {}
-#[cfg(not(windows))]
-pub fn promote_project(path: &std::path::Path) -> bool {
-    let Some(canonical) = canonical_dir(path) else {
-        return false;
-    };
-    is_cli_trusted_directory(&canonical)
-}
-#[cfg(not(windows))]
-pub fn forget_project() {}
 #[cfg(not(windows))]
 pub fn restore(_access: &ImageAccess, _start_up: &str, _expected_project: Option<&str>) {}
 
@@ -844,6 +895,18 @@ mod tests {
         assert_eq!(super::normalize_startup_action("openLastFolder"), "openLastFolder");
         assert_eq!(super::normalize_startup_action("lastSession"), "restoreAll");
         assert_eq!(super::normalize_startup_action("unexpected"), "restoreAll");
+    }
+
+    #[test]
+    fn pending_cli_directory_is_consumed_once() {
+        let dir = scratch("pending-cli");
+        let access = ImageAccess::default();
+        assert!(!access.activate_pending_project(&dir));
+        access.remember_pending_directory(&dir);
+        assert!(access.activate_pending_project(&dir));
+        access.forget_project();
+        assert!(!access.activate_pending_project(&dir));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -958,9 +1021,11 @@ mod tests {
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
         super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()));
+        assert!(access.activate_pending_project(&dir));
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
         super::restore(&tabs, "restoreAll", Some(dir.to_string_lossy().as_ref()));
+        assert!(tabs.activate_pending_project(&dir));
         assert!(tabs.allows(&image));
 
         // Startup mode chooses the matching record: `folder` uses the default
@@ -978,35 +1043,50 @@ mod tests {
 
         let folder = ImageAccess::default();
         super::restore(&folder, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        assert!(folder.activate_pending_project(&default_dir));
         assert!(folder.allows(&default_image));
         assert!(!folder.allows(&project_image));
 
         let restored = ImageAccess::default();
         super::restore(&restored, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
+        assert!(restored.activate_pending_project(&project_dir));
         assert!(restored.allows(&project_image));
         assert!(!restored.allows(&default_image));
 
-        // The renderer plan says A but the stored current project is B: do not
-        // authorize B, and let the actual A watch promote A to current.
+        // The plan says A while the stored current project is B; A is also the
+        // native default, so A may activate after the actual watch, but B must
+        // not be authorized just because it is the stored project.
         let mismatched = ImageAccess::default();
         super::restore(&mismatched, "restoreAll", Some(default_dir.to_string_lossy().as_ref()));
         assert!(!mismatched.allows(&project_image));
-        assert!(super::promote_project(&default_dir));
-        let promoted = ImageAccess::default();
-        super::restore(&promoted, "restoreAll", Some(default_dir.to_string_lossy().as_ref()));
-        assert!(promoted.allows(&default_image));
+        assert!(mismatched.activate_pending_project(&default_dir));
+        assert!(mismatched.allows(&default_image));
+        assert!(!mismatched.allows(&project_image));
 
         super::forget_project();
         let after_close = ImageAccess::default();
         super::restore(&after_close, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
+        assert!(!after_close.activate_pending_project(&project_dir));
         assert!(!after_close.allows(&project_image));
         let still_default = ImageAccess::default();
         super::restore(&still_default, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        assert!(still_default.activate_pending_project(&default_dir));
         assert!(still_default.allows(&default_image));
+
+        let saved_dir = dir.join("saved");
+        fs::create_dir_all(&saved_dir).unwrap();
+        let saved_image = saved_dir.join("image.png");
+        fs::write(&saved_image, [1u8]).unwrap();
+        super::remember_save_dir(&saved_dir);
+        super::remember_file(&saved_image);
+        let blank = ImageAccess::default();
+        super::restore(&blank, "blank", None);
+        assert!(!blank.allows(&saved_image));
 
         fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
         let corrupt = ImageAccess::default();
         super::restore(&corrupt, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        assert!(!corrupt.activate_pending_project(&default_dir));
         assert!(!corrupt.allows(&default_image));
         let _ = fs::remove_dir_all(dir);
     }

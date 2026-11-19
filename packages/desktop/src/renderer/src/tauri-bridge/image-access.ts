@@ -46,6 +46,19 @@ export const allowImageFile = async(path: string): Promise<void> => {
   if (path) files.add(normalizePath(path))
 }
 
+/** Mirror the exact files Rust restored from the native grant. */
+export const hydrateImageAccessFiles = async(): Promise<void> => {
+  if (!('__TAURI_INTERNALS__' in window)) return
+  try {
+    const restored = await invoke<string[]>('image_access_files')
+    for (const path of restored) {
+      if (path) files.add(normalizePath(path))
+    }
+  } catch (error) {
+    console.warn('[tauri-bridge] cannot hydrate restored image files:', error)
+  }
+}
+
 /** Authorize an app-created attachment (new userData/images folder included). */
 export const allowLocalImageCopy = async(path: string): Promise<void> => {
   if (!path) return

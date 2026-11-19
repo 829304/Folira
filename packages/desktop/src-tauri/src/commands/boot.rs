@@ -86,7 +86,7 @@ pub fn take_pending_open_files(app: tauri::AppHandle) -> Vec<String> {
         for path in &paths {
             let candidate = std::path::Path::new(path);
             if candidate.is_dir() {
-                super::image_access::remember_trusted_directory(candidate);
+                access.remember_pending_directory(candidate);
             } else {
                 access.authorize_document(path);
                 super::image_access::remember_document(candidate);
@@ -281,7 +281,7 @@ pub fn boot_info(app: tauri::AppHandle, window_type: Option<String>) -> Result<B
                 for path in &paths {
                     let candidate = std::path::Path::new(path);
                     if candidate.is_dir() {
-                        super::image_access::remember_trusted_directory(candidate);
+                        access.remember_pending_directory(candidate);
                     } else {
                         access.authorize_document(path);
                         super::image_access::remember_document(candidate);

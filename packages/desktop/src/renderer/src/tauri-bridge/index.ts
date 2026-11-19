@@ -38,7 +38,7 @@ import {
 } from './preferences'
 import { exportDocument, printDocument, type ExportPayload } from './export'
 import { askForImagePath, moveOpenFileTo, renameOpenFile } from './files'
-import { imagePreviewSrc } from './image-access'
+import { hydrateImageAccessFiles, imagePreviewSrc } from './image-access'
 import { askForImageAutoPath } from './image-path'
 import { picgoStatus, picgoTestUpload, uploadImage } from './upload'
 import { askForImportFile, canImportWithPandoc, importWithPandoc } from './import'
@@ -942,6 +942,7 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
+  await hydrateImageAccessFiles()
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(

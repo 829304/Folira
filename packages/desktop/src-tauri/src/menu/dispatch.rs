@@ -118,7 +118,7 @@ fn open_folder<R: Runtime>(app: &AppHandle<R>) {
             return;
         };
         if let Some(access) = handle.try_state::<crate::commands::image_access::ImageAccess>() {
-            access.record_project(Some(&path.to_string_lossy()));
+            access.activate_project(&path.to_string_lossy());
         }
         crate::commands::image_access::remember_project(&path);
         emit(&handle, "mt::open-directory", json!(path.to_string_lossy()));
