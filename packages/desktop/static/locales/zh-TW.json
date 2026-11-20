@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "意外的渲染程序錯誤"
   },
   "notifications": {
+    "imageAccessReauthTitle": "圖片存取需要重新授權",
+    "imageAccessReauthMessage": "啟動專案或圖片目錄與上次授權記錄不一致。請使用「檔案 → 開啟資料夾 / 開啟檔案」，或重新選擇圖片目錄。",
     "sessionRestorePartialTitle": "部分項目無法恢復",
     "sessionRestorePartialMessage": "有 {count} 個項目無法恢復：{paths}",
     "sessionSaveFailedTitle": "無法儲存工作階段",

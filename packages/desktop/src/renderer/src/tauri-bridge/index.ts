@@ -943,6 +943,16 @@ export async function installTauriBridge(): Promise<void> {
   if (windowType !== 'editor') return
 
   await hydrateImageAccessFiles()
+  const accessMismatch = await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
+  if (accessMismatch) {
+    setTimeout(() => {
+      dispatchLocal('mt::show-notification', [{
+        title: t('notifications.imageAccessReauthTitle'),
+        type: 'warning',
+        message: t('notifications.imageAccessReauthMessage')
+      }])
+    }, 1500)
+  }
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(

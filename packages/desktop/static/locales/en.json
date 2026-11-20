@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "Unexpected renderer process error"
   },
   "notifications": {
+    "imageAccessReauthTitle": "Image access needs re-selection",
+    "imageAccessReauthMessage": "The startup project or image folder changed since it was last authorized. Use File → Open Folder / Open File, or choose the image folder again.",
     "sessionRestorePartialTitle": "Some items could not be restored",
     "sessionRestorePartialMessage": "{count} item(s) could not be restored: {paths}",
     "sessionSaveFailedTitle": "Session could not be saved",

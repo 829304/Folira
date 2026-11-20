@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "Unerwarteter Renderer-Prozess-Fehler"
   },
   "notifications": {
+    "imageAccessReauthTitle": "Image access needs re-selection",
+    "imageAccessReauthMessage": "The startup project or image folder changed since it was last authorized. Use File → Open Folder / Open File, or choose the image folder again.",
     "sessionRestorePartialTitle": "Einige Elemente konnten nicht wiederhergestellt werden",
     "sessionRestorePartialMessage": "{count} Element(e) konnten nicht wiederhergestellt werden: {paths}",
     "sessionSaveFailedTitle": "Sitzung konnte nicht gespeichert werden",

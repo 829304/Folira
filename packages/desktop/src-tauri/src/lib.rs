@@ -125,10 +125,15 @@ pub fn run() {
                     .and_then(|value| value.get("project").and_then(|value| value.as_str()).map(str::to_owned)),
                 _ => None,
             };
+            let expected_image_folder = preferences
+                .as_ref()
+                .and_then(|value| value.get("imageFolderPath"))
+                .and_then(|value| value.as_str());
             commands::image_access::restore(
                 &app.state::<commands::image_access::ImageAccess>(),
                 start_up,
                 expected_project.as_deref(),
+                expected_image_folder,
             );
             window::create(&handle, &data)?;
             startup::trace("window created");
@@ -242,6 +247,7 @@ pub fn run() {
             commands::image_access::image_access_allow_local_copy,
             commands::image_access::pick_image_path,
             commands::image_access::image_access_files,
+            commands::image_access::image_access_startup_mismatch,
             commands::image_access::pick_image_folder,
             commands::image_access::pick_markdown_file,
             commands::image_access::pick_save_path,

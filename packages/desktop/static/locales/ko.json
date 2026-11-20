@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "예상치 못한 렌더러 프로세스 오류"
   },
   "notifications": {
+    "imageAccessReauthTitle": "Image access needs re-selection",
+    "imageAccessReauthMessage": "The startup project or image folder changed since it was last authorized. Use File → Open Folder / Open File, or choose the image folder again.",
     "sessionRestorePartialTitle": "일부 항목을 복원할 수 없습니다",
     "sessionRestorePartialMessage": "{count}개 항목을 복원할 수 없습니다: {paths}",
     "sessionSaveFailedTitle": "세션을 저장할 수 없습니다",

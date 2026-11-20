@@ -28,6 +28,7 @@ struct ImageAccessState {
     /// removed as soon as one becomes the current project.
     pending_project_dirs: Vec<PathBuf>,
     current_project: Option<PathBuf>,
+    startup_mismatch: bool,
     config_roots: Vec<PathBuf>,
     data_roots: Vec<PathBuf>,
     files: HashSet<PathBuf>,
@@ -209,16 +210,25 @@ impl ImageAccess {
         true
     }
 
+    pub fn startup_mismatch(&self) -> bool {
+        self.state
+            .read()
+            .map(|state| state.startup_mismatch)
+            .unwrap_or(false)
+    }
+
     /// Release the project grant. Returns whether a project was actually
     /// active, so only that case clears the persisted current-project record.
     pub fn clear_project(&self) -> bool {
         if let Ok(mut state) = self.state.write() {
-            let had_current = state.current_project.is_some();
+            let had_grant = state.current_project.is_some()
+                || state.pending_project.is_some()
+                || !state.pending_project_dirs.is_empty();
             state.project_roots.clear();
             state.current_project = None;
             state.pending_project = None;
             state.pending_project_dirs.clear();
-            return had_current;
+            return had_grant;
         }
         false
     }
@@ -340,6 +350,11 @@ impl ImageAccess {
             })
             .unwrap_or_default()
     }
+}
+
+#[tauri::command]
+pub fn image_access_startup_mismatch(app: AppHandle) -> bool {
+    app.state::<ImageAccess>().startup_mismatch()
 }
 
 #[tauri::command]
@@ -794,7 +809,12 @@ mod native_store {
         update(|state| state.project = None);
     }
 
-    pub fn restore(access: &ImageAccess, start_up: &str, expected_project: Option<&str>) {
+    pub fn restore(
+        access: &ImageAccess,
+        start_up: &str,
+        expected_project: Option<&str>,
+        expected_image_folder: Option<&str>,
+    ) {
         let state = load();
         let project = match start_up {
             "folder" => state.default_directory.as_deref(),
@@ -819,11 +839,12 @@ mod native_store {
             }
         } else if project.is_some() || expected.is_some() {
             eprintln!("[native_store] startup project is not in the native grant");
+            if let Ok(mut state) = access.state.write() {
+                state.startup_mismatch = true;
+            }
         }
-        if start_up == "restoreAll" {
-            // The renderer owns session.json, so it can only *select* among
-            // documents Rust remembered from native opens; it cannot add one.
-            let session_tabs = std::fs::read_to_string(
+        let session_tabs: Vec<std::path::PathBuf> = if start_up == "restoreAll" {
+            std::fs::read_to_string(
                 STATE_DIR
                     .get()
                     .map(|dir| dir.join("session.json"))
@@ -832,34 +853,77 @@ mod native_store {
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .and_then(|value| value.get("tabs").and_then(|tabs| tabs.as_array()).cloned())
-            .unwrap_or_default();
-            for tab in session_tabs.iter().filter_map(|tab| tab.as_str()) {
-                let Ok(canonical) = std::fs::canonicalize(tab) else {
-                    continue;
-                };
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|tab| tab.as_str())
+            .filter_map(|tab| std::fs::canonicalize(tab).ok())
+            .collect()
+        } else {
+            Vec::new()
+        };
+        if start_up == "restoreAll" {
+            // The renderer owns session.json, so it can only *select* among
+            // documents Rust remembered from native opens; it cannot add one.
+            for tab in &session_tabs {
                 let remembered = state.documents.iter().any(|document| {
                     std::fs::canonicalize(document)
-                        .map(|candidate| candidate == canonical)
+                        .map(|candidate| candidate == *tab)
                         .unwrap_or(false)
                 });
                 if remembered {
-                    access.authorize_document(tab);
+                    access.authorize_document(&tab.to_string_lossy());
                 }
             }
         }
         // The global image folder is a user setting, not session state; blank
-        // startup still needs it for previews and PicGo uploads.
-        if let Some(folder) = state.image_folder.as_deref() {
-            access.record_config_root(Some(Path::new(folder)));
+        // startup still needs it for previews and PicGo uploads. Only restore
+        // it when the persisted native choice still matches the preference.
+        let expected_folder = expected_image_folder
+            .map(|folder| folder.split("${filename}").next().unwrap_or(folder))
+            .and_then(|folder| super::canonical_dir(Path::new(folder)));
+        let folder_matches = state.image_folder.as_deref().is_some_and(|folder| {
+            let folder = super::canonical_dir(Path::new(folder));
+            folder.is_some() && folder == expected_folder
+        });
+        if folder_matches {
+            if let Some(folder) = state.image_folder.as_deref() {
+                access.record_config_root(Some(Path::new(folder)));
+            }
+        } else if expected_folder.is_some() || state.image_folder.is_some() {
+            eprintln!("[native_store] image folder does not match the preference");
+            if let Ok(mut state) = access.state.write() {
+                state.startup_mismatch = true;
+            }
         }
-        // Save-As directories and ad-hoc files belong to the tab/session that
-        // used them, not to a blank or folder-only startup.
         if start_up == "restoreAll" {
+            // Historical Save-As directories and explicit files are restored
+            // only when the current session still references them.
+            let mut session_text = String::new();
+            for tab in &session_tabs {
+                if let Ok(text) = std::fs::read_to_string(tab) {
+                    session_text.push_str(&text);
+                    session_text.push('\n');
+                }
+            }
+            let mentioned = |path: &Path| {
+                let display = super::ImageAccess::display_path(path);
+                let forward = display.replace('\\', "/");
+                session_text.contains(&display) || session_text.contains(&forward)
+            };
             for directory in &state.save_dirs {
-                access.record_directory(Path::new(directory));
+                let directory_path = Path::new(directory);
+                let used_by_tab = session_tabs
+                    .iter()
+                    .any(|tab| super::path_is_under(tab, directory_path));
+                if used_by_tab || mentioned(directory_path) {
+                    access.record_directory(directory_path);
+                }
             }
             for file in &state.files {
-                let _ = access.allow_file(Path::new(file));
+                let file_path = Path::new(file);
+                if mentioned(file_path) {
+                    let _ = access.allow_file(file_path);
+                }
             }
         }
     }
@@ -888,7 +952,12 @@ pub fn remember_save_dir(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn forget_project() {}
 #[cfg(not(windows))]
-pub fn restore(_access: &ImageAccess, _start_up: &str, _expected_project: Option<&str>) {}
+pub fn restore(
+    _access: &ImageAccess,
+    _start_up: &str,
+    _expected_project: Option<&str>,
+    _expected_image_folder: Option<&str>,
+) {}
 
 #[cfg(test)]
 mod tests {
@@ -1048,14 +1117,14 @@ mod tests {
         super::remember_document(&document);
 
         let blocked = ImageAccess::default();
-        super::restore(&blocked, "blank", None);
+        super::restore(&blocked, "blank", None, None);
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
-        super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()));
+        super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()), None);
         assert!(access.activate_pending_project(&dir));
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
-        super::restore(&tabs, "restoreAll", Some(dir.to_string_lossy().as_ref()));
+        super::restore(&tabs, "restoreAll", Some(dir.to_string_lossy().as_ref()), None);
         assert!(tabs.activate_pending_project(&dir));
         assert!(tabs.allows(&image));
 
@@ -1073,13 +1142,13 @@ mod tests {
         super::remember_project(&project_dir);
 
         let folder = ImageAccess::default();
-        super::restore(&folder, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(&folder, "folder", Some(default_dir.to_string_lossy().as_ref()), None);
         assert!(folder.activate_pending_project(&default_dir));
         assert!(folder.allows(&default_image));
         assert!(!folder.allows(&project_image));
 
         let restored = ImageAccess::default();
-        super::restore(&restored, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
+        super::restore(&restored, "restoreAll", Some(project_dir.to_string_lossy().as_ref()), None);
         assert!(restored.activate_pending_project(&project_dir));
         assert!(restored.allows(&project_image));
         assert!(!restored.allows(&default_image));
@@ -1088,7 +1157,7 @@ mod tests {
         // native default, so A may activate after the actual watch, but B must
         // not be authorized just because it is the stored project.
         let mismatched = ImageAccess::default();
-        super::restore(&mismatched, "restoreAll", Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(&mismatched, "restoreAll", Some(default_dir.to_string_lossy().as_ref()), None);
         assert!(!mismatched.allows(&project_image));
         assert!(mismatched.activate_pending_project(&default_dir));
         assert!(mismatched.allows(&default_image));
@@ -1096,11 +1165,11 @@ mod tests {
 
         super::forget_project();
         let after_close = ImageAccess::default();
-        super::restore(&after_close, "restoreAll", Some(project_dir.to_string_lossy().as_ref()));
+        super::restore(&after_close, "restoreAll", Some(project_dir.to_string_lossy().as_ref()), None);
         assert!(!after_close.activate_pending_project(&project_dir));
         assert!(!after_close.allows(&project_image));
         let still_default = ImageAccess::default();
-        super::restore(&still_default, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(&still_default, "folder", Some(default_dir.to_string_lossy().as_ref()), None);
         assert!(still_default.activate_pending_project(&default_dir));
         assert!(still_default.allows(&default_image));
 
@@ -1112,13 +1181,22 @@ mod tests {
         super::remember_file(&saved_image);
         super::remember_image_folder(&default_dir);
         let blank = ImageAccess::default();
-        super::restore(&blank, "blank", None);
+        super::restore(&blank, "blank", None, Some(default_dir.to_string_lossy().as_ref()));
         assert!(!blank.allows(&saved_image));
         assert!(blank.allows(&default_image));
+        let mismatched_folder = ImageAccess::default();
+        super::restore(
+            &mismatched_folder,
+            "blank",
+            None,
+            Some(project_dir.to_string_lossy().as_ref()),
+        );
+        assert!(!mismatched_folder.allows(&default_image));
+        assert!(mismatched_folder.startup_mismatch());
 
         fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
         let corrupt = ImageAccess::default();
-        super::restore(&corrupt, "folder", Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(&corrupt, "folder", Some(default_dir.to_string_lossy().as_ref()), Some(default_dir.to_string_lossy().as_ref()));
         assert!(!corrupt.activate_pending_project(&default_dir));
         assert!(!corrupt.allows(&default_image));
         let _ = fs::remove_dir_all(dir);

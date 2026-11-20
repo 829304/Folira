@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "Error inesperado del proceso de renderizado"
   },
   "notifications": {
+    "imageAccessReauthTitle": "Image access needs re-selection",
+    "imageAccessReauthMessage": "The startup project or image folder changed since it was last authorized. Use File → Open Folder / Open File, or choose the image folder again.",
     "sessionRestorePartialTitle": "No se pudieron restaurar algunos elementos",
     "sessionRestorePartialMessage": "No se pudieron restaurar {count} elemento(s): {paths}",
     "sessionSaveFailedTitle": "No se pudo guardar la sesión",

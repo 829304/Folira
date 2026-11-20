@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "Erreur inattendue du processus de rendu"
   },
   "notifications": {
+    "imageAccessReauthTitle": "Image access needs re-selection",
+    "imageAccessReauthMessage": "The startup project or image folder changed since it was last authorized. Use File → Open Folder / Open File, or choose the image folder again.",
     "sessionRestorePartialTitle": "Certains éléments n’ont pas pu être restaurés",
     "sessionRestorePartialMessage": "{count} élément(s) n’ont pas pu être restaurés : {paths}",
     "sessionSaveFailedTitle": "Impossible d’enregistrer la session",

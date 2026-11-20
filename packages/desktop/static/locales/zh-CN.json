@@ -896,6 +896,8 @@
     "unexpectedRendererProcess": "意外的渲染进程错误"
   },
   "notifications": {
+    "imageAccessReauthTitle": "图片访问需要重新授权",
+    "imageAccessReauthMessage": "启动项目或图片目录与上次授权记录不一致。请使用“文件 → 打开文件夹 / 打开文件”，或重新选择图片目录。",
     "sessionRestorePartialTitle": "部分项目无法恢复",
     "sessionRestorePartialMessage": "有 {count} 个项目无法恢复：{paths}",
     "sessionSaveFailedTitle": "无法保存会话",

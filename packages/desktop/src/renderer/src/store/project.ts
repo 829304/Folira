@@ -9,7 +9,7 @@ import notice from '../services/notification'
 import { t } from '../i18n'
 import { getFileStateFromData } from './help'
 import { useLayoutStore } from './layout'
-import { noteActiveProject, releaseProject } from '@/tauri-bridge/project'
+import { noteActiveProject } from '@/tauri-bridge/project'
 import { useEditorStore } from './editor'
 import { debouncedSendBufferedState, noteUserSessionChange } from './bufferedState'
 import type { TreeNode } from '../components/sideBar/types'
@@ -144,7 +144,8 @@ export const useProjectStore = defineStore('project', () => {
       projectTree.value = null
       pendingTreeEvents.value = []
       noteActiveProject(null)
-      releaseProject().catch(() => undefined)
+      // Startup restore must not consume a pending project credential before
+      // the startup plan has opened its project.
     }
   }
 
