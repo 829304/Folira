@@ -2321,6 +2321,18 @@ onMounted(() => {
     return tab ? { markdown: tab.markdown, options: getOptionsFromState(tab) } : null
   }
   refreshImageAccess().catch(() => undefined)
+  const accessMismatch = (window as unknown as {
+    __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean
+  }).__FOLIRA_IMAGE_ACCESS_MISMATCH__
+  if (accessMismatch) {
+    delete (window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
+      .__FOLIRA_IMAGE_ACCESS_MISMATCH__
+    notice.notify({
+      title: t('notifications.imageAccessReauthTitle'),
+      type: 'warning',
+      message: t('notifications.imageAccessReauthMessage')
+    })
+  }
   // The last phase a user waits through: the engine has parsed the document
   // and put it on screen. Prints the renderer's startup line, once.
   reportStartup('editor ready')

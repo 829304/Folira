@@ -943,16 +943,9 @@ export async function installTauriBridge(): Promise<void> {
   if (windowType !== 'editor') return
 
   await hydrateImageAccessFiles()
-  const accessMismatch = await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
-  if (accessMismatch) {
-    setTimeout(() => {
-      dispatchLocal('mt::show-notification', [{
-        title: t('notifications.imageAccessReauthTitle'),
-        type: 'warning',
-        message: t('notifications.imageAccessReauthMessage')
-      }])
-    }, 1500)
-  }
+  ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
+    .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =
+    await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(

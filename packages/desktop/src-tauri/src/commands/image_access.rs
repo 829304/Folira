@@ -837,7 +837,7 @@ mod native_store {
             if let Some(expected) = expected.as_deref() {
                 access.begin_startup_project(expected);
             }
-        } else if project.is_some() || expected.is_some() {
+        } else if expected.is_some() {
             eprintln!("[native_store] startup project is not in the native grant");
             if let Ok(mut state) = access.state.write() {
                 state.startup_mismatch = true;
@@ -861,18 +861,22 @@ mod native_store {
         } else {
             Vec::new()
         };
+        let native_tabs: Vec<std::path::PathBuf> = session_tabs
+            .iter()
+            .filter(|tab| {
+                state.documents.iter().any(|document| {
+                    std::fs::canonicalize(document)
+                        .map(|candidate| candidate == **tab)
+                        .unwrap_or(false)
+                })
+            })
+            .cloned()
+            .collect();
         if start_up == "restoreAll" {
             // The renderer owns session.json, so it can only *select* among
             // documents Rust remembered from native opens; it cannot add one.
-            for tab in &session_tabs {
-                let remembered = state.documents.iter().any(|document| {
-                    std::fs::canonicalize(document)
-                        .map(|candidate| candidate == *tab)
-                        .unwrap_or(false)
-                });
-                if remembered {
-                    access.authorize_document(&tab.to_string_lossy());
-                }
+            for tab in &native_tabs {
+                access.authorize_document(&tab.to_string_lossy());
             }
         }
         // The global image folder is a user setting, not session state; blank
@@ -897,24 +901,44 @@ mod native_store {
         }
         if start_up == "restoreAll" {
             // Historical Save-As directories and explicit files are restored
-            // only when the current session still references them.
+            // only when a native-restored session document still references
+            // them, and only from a bounded read of that document.
+            const MAX_SESSION_TEXT: u64 = 2 * 1024 * 1024;
             let mut session_text = String::new();
-            for tab in &session_tabs {
-                if let Ok(text) = std::fs::read_to_string(tab) {
-                    session_text.push_str(&text);
-                    session_text.push('\n');
+            for tab in &native_tabs {
+                let usable = std::fs::metadata(tab)
+                    .map(|metadata| metadata.is_file() && metadata.len() <= MAX_SESSION_TEXT)
+                    .unwrap_or(false);
+                if usable {
+                    if let Ok(text) = std::fs::read_to_string(tab) {
+                        session_text.push_str(&text);
+                        session_text.push('\n');
+                    }
                 }
             }
             let mentioned = |path: &Path| {
                 let display = super::ImageAccess::display_path(path);
                 let forward = display.replace('\\', "/");
-                session_text.contains(&display) || session_text.contains(&forward)
+                let mut found = false;
+                for target in [display.as_str(), forward.as_str()] {
+                    for prefix in ["(", "\"", "'"] {
+                        for suffix in [")", "\"", "'"] {
+                            if session_text.contains(&format!("{prefix}{target}{suffix}")) {
+                                found = true;
+                            }
+                        }
+                    }
+                }
+                found
             };
             for directory in &state.save_dirs {
                 let directory_path = Path::new(directory);
-                let used_by_tab = session_tabs
-                    .iter()
-                    .any(|tab| super::path_is_under(tab, directory_path));
+                let canonical = super::canonical_dir(directory_path);
+                let used_by_tab = canonical.is_some_and(|directory| {
+                    native_tabs
+                        .iter()
+                        .any(|tab| super::path_is_under(tab, &directory))
+                });
                 if used_by_tab || mentioned(directory_path) {
                     access.record_directory(directory_path);
                 }

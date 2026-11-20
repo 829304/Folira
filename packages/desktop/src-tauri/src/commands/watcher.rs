@@ -250,10 +250,9 @@ pub fn unwatch_project(app: AppHandle) {
     // notify watcher failed to start still has an open tree and must release
     // its authorization here.
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        if access.clear_project() {
-            super::image_access::forget_project();
-        }
+        access.clear_project();
     }
+    super::image_access::forget_project();
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
     }
