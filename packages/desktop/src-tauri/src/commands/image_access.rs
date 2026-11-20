@@ -209,13 +209,22 @@ impl ImageAccess {
         true
     }
 
-    pub fn forget_project(&self) {
+    /// Release the project grant. Returns whether a project was actually
+    /// active, so only that case clears the persisted current-project record.
+    pub fn clear_project(&self) -> bool {
         if let Ok(mut state) = self.state.write() {
+            let had_current = state.current_project.is_some();
             state.project_roots.clear();
             state.current_project = None;
             state.pending_project = None;
             state.pending_project_dirs.clear();
+            return had_current;
         }
+        false
+    }
+
+    pub fn forget_project(&self) {
+        self.clear_project();
     }
 
     /// Replace the configured-image-folder grant read from preferences.
@@ -303,6 +312,20 @@ impl ImageAccess {
         (canonical.is_file() && is_image_path(&canonical)).then_some(canonical)
     }
 
+    /// Convert a Windows extended-length path to the spelling used in
+    /// Markdown: `\\?\E:\...` -> `E:\...`, `\\?\UNC\server\share` ->
+    /// `\\server\share`. Other platforms return the path unchanged.
+    fn display_path(path: &Path) -> String {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix("\\\\?\\UNC\\") {
+            return format!("\\\\{}", rest);
+        }
+        if let Some(rest) = text.strip_prefix("\\\\?\\") {
+            return rest.to_string();
+        }
+        text.into_owned()
+    }
+
     /// Exact files restored from the native grant. The renderer mirrors this
     /// list so `imagePreviewSrc` can build a protocol URL after a restart.
     pub fn granted_files(&self) -> Vec<String> {
@@ -312,14 +335,7 @@ impl ImageAccess {
                 state
                     .files
                     .iter()
-                    .map(|path| {
-                        let text = path.to_string_lossy();
-                        // Windows canonical paths carry the extended prefix;
-                        // the renderer's Markdown has the ordinary spelling.
-                        text.strip_prefix("\\\\?\\")
-                            .unwrap_or(&text)
-                            .to_string()
-                    })
+                    .map(|path| ImageAccess::display_path(path))
                     .collect()
             })
             .unwrap_or_default()
@@ -831,10 +847,10 @@ mod native_store {
                 }
             }
         }
-        if start_up != "blank" {
-            if let Some(folder) = state.image_folder.as_deref() {
-                access.record_config_root(Some(Path::new(folder)));
-            }
+        // The global image folder is a user setting, not session state; blank
+        // startup still needs it for previews and PicGo uploads.
+        if let Some(folder) = state.image_folder.as_deref() {
+            access.record_config_root(Some(Path::new(folder)));
         }
         // Save-As directories and ad-hoc files belong to the tab/session that
         // used them, not to a blank or folder-only startup.
@@ -870,6 +886,8 @@ pub fn remember_file(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_save_dir(_path: &std::path::Path) {}
 #[cfg(not(windows))]
+pub fn forget_project() {}
+#[cfg(not(windows))]
 pub fn restore(_access: &ImageAccess, _start_up: &str, _expected_project: Option<&str>) {}
 
 #[cfg(test)]
@@ -886,6 +904,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("create scratch dir");
         dir
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_paths_handle_drive_and_unc_prefixes() {
+        assert_eq!(
+            ImageAccess::display_path(Path::new(r"\\?\E:\pics\a.png")),
+            r"E:\pics\a.png"
+        );
+        assert_eq!(
+            ImageAccess::display_path(Path::new(r"\\?\UNC\server\share\a.png")),
+            r"\\server\share\a.png"
+        );
     }
 
     #[test]
@@ -1079,9 +1110,11 @@ mod tests {
         fs::write(&saved_image, [1u8]).unwrap();
         super::remember_save_dir(&saved_dir);
         super::remember_file(&saved_image);
+        super::remember_image_folder(&default_dir);
         let blank = ImageAccess::default();
         super::restore(&blank, "blank", None);
         assert!(!blank.allows(&saved_image));
+        assert!(blank.allows(&default_image));
 
         fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
         let corrupt = ImageAccess::default();

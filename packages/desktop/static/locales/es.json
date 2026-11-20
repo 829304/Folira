@@ -416,7 +416,7 @@
         "zoom": "Zoom"
       },
       "startup": {
-        "reauthorizeNote": "On macOS and Linux, after restart use File → Open Folder (or Open File) to re-authorize the project; this button only saves the startup preference.",
+        "reauthorizeNote": "En macOS y Linux, tras reiniciar, usa Archivo → Abrir carpeta para autorizar todo el proyecto o Abrir archivo para autorizar solo el directorio del documento; este botón solo guarda la preferencia de inicio.",
         "title": "Inicio",
         "layoutOptions": "Opciones de diseño",
         "startupFilesFolders": "Archivos/carpetas de inicio",
@@ -539,7 +539,7 @@
         "copyRelativeToFolder": "Relativa a la carpeta",
         "relativeFolderName": "Nombre de carpeta relativa",
         "filenameNote": "El nombre del archivo se generará automáticamente.",
-        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
+        "reauthorizeNote": "En macOS y Linux, vuelve a elegir esta carpeta tras reiniciar para autorizar el acceso a las imágenes locales."
       },
       "uploader": {
         "title": "Subidor de Imágenes",

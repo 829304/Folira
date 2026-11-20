@@ -246,18 +246,13 @@ Ok(())
 
 #[tauri::command]
 pub fn unwatch_project(app: AppHandle) {
-    // Startup can release a project before any watch was armed (restored
-    // buffered state, or a session with no project). That must not revoke a
-    // registry-restored native project root that is still being used.
-    let had_active = active_watcher()
-        .lock()
-        .map(|active| active.is_some())
-        .unwrap_or(false);
-    if had_active {
-        if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-            access.forget_project();
+    // Project lifecycle, not watcher state, owns the grant: a project whose
+    // notify watcher failed to start still has an open tree and must release
+    // its authorization here.
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+        if access.clear_project() {
+            super::image_access::forget_project();
         }
-        super::image_access::forget_project();
     }
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
@@ -388,6 +383,10 @@ mod tests {
         access.remember_pending_directory(&dir);
         super::activate_project_access(&access, &dir.to_string_lossy());
         assert!(access.allowed_upload_path(&image).is_some());
+        // Simulate a watcher that failed to start and the project being
+        // released: the grant must still be revoked.
+        assert!(access.clear_project());
+        assert!(access.allowed_upload_path(&image).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

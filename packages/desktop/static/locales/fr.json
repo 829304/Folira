@@ -416,7 +416,7 @@
         "zoom": "Zoom"
       },
       "startup": {
-        "reauthorizeNote": "On macOS and Linux, after restart use File → Open Folder (or Open File) to re-authorize the project; this button only saves the startup preference.",
+        "reauthorizeNote": "Sous macOS et Linux, après un redémarrage, utilisez Fichier → Ouvrir un dossier pour autoriser tout le projet, ou Ouvrir un fichier pour n’autoriser que le dossier du document ; ce bouton ne fait qu’enregistrer la préférence de démarrage.",
         "title": "Démarrage",
         "layoutOptions": "Options de mise en page",
         "startupFilesFolders": "Fichiers/dossiers au démarrage",
@@ -539,7 +539,7 @@
         "copyRelativeToFolder": "Relative au dossier",
         "relativeFolderName": "Nom du dossier relatif",
         "filenameNote": "Le nom de fichier sera généré automatiquement.",
-        "reauthorizeNote": "On macOS and Linux, choose this folder again after restart to re-authorize local image access."
+        "reauthorizeNote": "Sous macOS et Linux, rechoisissez ce dossier après le redémarrage pour autoriser l’accès aux images locales."
       },
       "uploader": {
         "title": "Téléchargeur d'images",
