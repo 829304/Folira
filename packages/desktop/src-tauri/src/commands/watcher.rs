@@ -245,14 +245,18 @@ Ok(())
 }
 
 #[tauri::command]
-pub fn unwatch_project(app: AppHandle) {
-    // Project lifecycle, not watcher state, owns the grant: a project whose
-    // notify watcher failed to start still has an open tree and must release
-    // its authorization here.
+pub fn unwatch_project(app: AppHandle, path: Option<String>) {
+    // Project lifecycle, not watcher state, owns the grant. A close that
+    // arrives after another project opened must not clear the new project.
     if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
-        access.clear_project();
+        let cleared = match path.as_deref() {
+            Some(path) => access.clear_project_matching(std::path::Path::new(path)),
+            None => access.clear_project(),
+        };
+        if cleared {
+            super::image_access::forget_project();
+        }
     }
-    super::image_access::forget_project();
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
     }

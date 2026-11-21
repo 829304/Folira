@@ -248,6 +248,7 @@ pub fn run() {
             commands::image_access::pick_image_path,
             commands::image_access::image_access_files,
             commands::image_access::image_access_startup_mismatch,
+            commands::image_access::image_access_ready,
             commands::image_access::pick_image_folder,
             commands::image_access::pick_markdown_file,
             commands::image_access::pick_save_path,

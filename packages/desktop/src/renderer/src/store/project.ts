@@ -141,13 +141,13 @@ export const useProjectStore = defineStore('project', () => {
       if (projectTree.value?.pathname === rootDirectory) return
       OPEN_PROJECT(rootDirectory, { scheduleBufferUpdate: false })
     } else {
-      const hadProject = projectTree.value !== null
+      const closingPath = projectTree.value?.pathname ?? null
       projectTree.value = null
       pendingTreeEvents.value = []
       noteActiveProject(null)
       // Startup restore with nothing to restore must not consume a pending
       // project credential; clearing an actually-open tree is a real close.
-      if (hadProject) releaseProject().catch(() => undefined)
+      if (closingPath) releaseProject(closingPath).catch(() => undefined)
     }
   }
 

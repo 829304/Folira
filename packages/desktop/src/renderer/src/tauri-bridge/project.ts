@@ -148,7 +148,7 @@ export const loadProjectTree = async(
 }
 
 /** Drop the project root from the Rust image allowlist when the sidebar closes it. */
-export const releaseProject = (): Promise<void> =>
-  invoke('unwatch_project').then(() => undefined).catch((err) =>
+export const releaseProject = (pathname?: string | null): Promise<void> =>
+  invoke('unwatch_project', { path: pathname || null }).then(() => undefined).catch((err) =>
     console.warn('[tauri-bridge] cannot release the project watch:', err)
   )

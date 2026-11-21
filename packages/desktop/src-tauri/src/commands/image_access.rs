@@ -29,6 +29,7 @@ struct ImageAccessState {
     pending_project_dirs: Vec<PathBuf>,
     current_project: Option<PathBuf>,
     startup_mismatch: bool,
+    restore_ready: bool,
     config_roots: Vec<PathBuf>,
     data_roots: Vec<PathBuf>,
     files: HashSet<PathBuf>,
@@ -210,6 +211,10 @@ impl ImageAccess {
         true
     }
 
+    pub fn restore_ready(&self) -> bool {
+        self.state.read().map(|state| state.restore_ready).unwrap_or(false)
+    }
+
     pub fn startup_mismatch(&self) -> bool {
         self.state
             .read()
@@ -231,6 +236,20 @@ impl ImageAccess {
             return had_grant;
         }
         false
+    }
+
+    pub fn clear_project_matching(&self, expected: &Path) -> bool {
+        let Some(canonical) = canonical_dir(expected) else {
+            return false;
+        };
+        if let Ok(state) = self.state.read() {
+            let matches = state.current_project.as_ref() == Some(&canonical)
+                || state.pending_project.as_ref() == Some(&canonical);
+            if !matches {
+                return false;
+            }
+        }
+        self.clear_project()
     }
 
     pub fn forget_project(&self) {
@@ -350,6 +369,11 @@ impl ImageAccess {
             })
             .unwrap_or_default()
     }
+}
+
+#[tauri::command]
+pub fn image_access_ready(app: AppHandle) -> bool {
+    app.state::<ImageAccess>().restore_ready()
 }
 
 #[tauri::command]
@@ -512,6 +536,7 @@ pub async fn pick_save_path(
     if let Some(parent) = path.parent() {
         app.state::<ImageAccess>().record_directory(parent);
         remember_save_dir(parent);
+        remember_save_document(&path);
     }
     Some(path.to_string_lossy().into_owned())
 }
@@ -616,6 +641,8 @@ mod native_store {
         image_folder: Option<String>,
         #[serde(default)]
         save_dirs: Vec<String>,
+        #[serde(default)]
+        save_documents: Vec<String>,
         #[serde(default)]
         files: Vec<String>,
     }
@@ -805,10 +832,38 @@ mod native_store {
         });
     }
 
+    pub fn remember_save_document(path: &Path) {
+        let Ok(canonical) = std::fs::canonicalize(path) else {
+            return;
+        };
+        if !super::is_markdown_file(&canonical) {
+            return;
+        }
+        let next = canonical.to_string_lossy().into_owned();
+        update(|state| {
+            if !state.save_documents.iter().any(|entry| entry == &next) {
+                state.save_documents.insert(0, next);
+                state.save_documents.truncate(64);
+            }
+        });
+    }
+
     pub fn forget_project() {
         update(|state| state.project = None);
     }
 
+
+    fn read_bounded(path: &Path, limit: u64) -> Option<String> {
+        use std::io::Read;
+
+        let file = std::fs::File::open(path).ok()?;
+        let mut bytes = Vec::new();
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > limit {
+            return None;
+        }
+        String::from_utf8(bytes).ok()
+    }
 
     /// Extract real Markdown image destinations. Code blocks, HTML comments and
     /// inline code never produce an Image event; titles do not hide the target.
@@ -874,22 +929,23 @@ mod native_store {
             }
         }
         let session_tabs: Vec<std::path::PathBuf> = if start_up == "restoreAll" {
+            const MAX_SESSION_JSON: u64 = 1024 * 1024;
+            const MAX_TABS: usize = 64;
             let mut seen = std::collections::HashSet::new();
-            std::fs::read_to_string(
-                STATE_DIR
-                    .get()
-                    .map(|dir| dir.join("session.json"))
-                    .unwrap_or_default(),
-            )
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .and_then(|value| value.get("tabs").and_then(|tabs| tabs.as_array()).cloned())
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|tab| tab.as_str())
-            .filter_map(|tab| std::fs::canonicalize(tab).ok())
-            .filter(|tab| seen.insert(tab.clone()))
-            .collect()
+            let session_path = STATE_DIR
+                .get()
+                .map(|dir| dir.join("session.json"))
+                .unwrap_or_default();
+            read_bounded(&session_path, MAX_SESSION_JSON)
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|value| value.get("tabs").and_then(|tabs| tabs.as_array()).cloned())
+                .unwrap_or_default()
+                .iter()
+                .take(MAX_TABS)
+                .filter_map(|tab| tab.as_str())
+                .filter_map(|tab| std::fs::canonicalize(tab).ok())
+                .filter(|tab| seen.insert(tab.clone()))
+                .collect()
         } else {
             Vec::new()
         };
@@ -898,19 +954,17 @@ mod native_store {
             .iter()
             .filter_map(|document| std::fs::canonicalize(document).ok())
             .collect();
-        let mut native_roots = Vec::new();
-        for root in [state.project.as_deref(), state.default_directory.as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            if let Some(root) = super::canonical_dir(Path::new(root)) {
-                native_roots.push(root);
-            }
-        }
-        let save_roots: Vec<PathBuf> = state
-            .save_dirs
+        let trusted_project_root = if trusted {
+            expected
+                .as_deref()
+                .and_then(|root| super::canonical_dir(Path::new(root)))
+        } else {
+            None
+        };
+        let save_documents: std::collections::HashSet<PathBuf> = state
+            .save_documents
             .iter()
-            .filter_map(|directory| super::canonical_dir(Path::new(directory)))
+            .filter_map(|document| std::fs::canonicalize(document).ok())
             .collect();
         // Sidebar opens under a restored project and Save-As documents under a
         // remembered save directory are trusted entries too, not just native
@@ -918,9 +972,16 @@ mod native_store {
         let trusted_tabs: Vec<PathBuf> = session_tabs
             .into_iter()
             .filter(|tab| {
+                if !super::is_markdown_file(tab)
+                    || !std::fs::metadata(tab).map(|m| m.is_file()).unwrap_or(false)
+                {
+                    return false;
+                }
                 native_documents.contains(tab)
-                    || native_roots.iter().any(|root| super::path_is_under(tab, root))
-                    || save_roots.iter().any(|root| super::path_is_under(tab, root))
+                    || save_documents.contains(tab)
+                    || trusted_project_root
+                        .as_ref()
+                        .is_some_and(|root| super::path_is_under(tab, root))
             })
             .collect();
         if start_up == "restoreAll" {
@@ -956,19 +1017,15 @@ mod native_store {
             let mut targets = std::collections::HashSet::new();
             let mut total = 0u64;
             for tab in &trusted_tabs {
-                let Some(metadata) = std::fs::metadata(tab).ok() else {
-                    continue;
-                };
-                if !metadata.is_file() || metadata.len() > MAX_DOCUMENT_TEXT {
-                    continue;
-                }
-                if total.saturating_add(metadata.len()) > MAX_TOTAL_TEXT {
+                let remaining = MAX_TOTAL_TEXT.saturating_sub(total);
+                if remaining == 0 {
                     break;
                 }
-                let Ok(text) = std::fs::read_to_string(tab) else {
+                let limit = MAX_DOCUMENT_TEXT.min(remaining);
+                let Some(text) = read_bounded(tab, limit) else {
                     continue;
                 };
-                total += metadata.len();
+                total = total.saturating_add(text.len() as u64);
                 for target in markdown_image_targets(&text, tab) {
                     targets.insert(target);
                 }
@@ -995,6 +1052,9 @@ mod native_store {
                     }
                 }
             }
+        }
+        if let Ok(mut state) = access.state.write() {
+            state.restore_ready = true;
         }
     }
 
@@ -1028,7 +1088,8 @@ mod native_store {
 #[cfg(windows)]
 pub use native_store::{
     forget_project, init, remember_default_directory, remember_document, remember_file,
-    remember_image_folder, remember_project, remember_save_dir, restore,
+    remember_image_folder, remember_project, remember_save_dir, remember_save_document,
+    restore,
 };
 
 #[cfg(not(windows))]
@@ -1045,6 +1106,8 @@ pub fn remember_image_folder(_path: &std::path::Path) {}
 pub fn remember_file(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn remember_save_dir(_path: &std::path::Path) {}
+#[cfg(not(windows))]
+pub fn remember_save_document(_path: &std::path::Path) {}
 #[cfg(not(windows))]
 pub fn forget_project() {}
 #[cfg(not(windows))]
@@ -1091,6 +1154,18 @@ mod tests {
         assert_eq!(super::normalize_startup_action("openLastFolder"), "openLastFolder");
         assert_eq!(super::normalize_startup_action("lastSession"), "restoreAll");
         assert_eq!(super::normalize_startup_action("unexpected"), "restoreAll");
+    }
+
+    #[test]
+    fn release_only_matches_the_closing_project() {
+        let first = scratch("release-first");
+        let second = scratch("release-second");
+        let access = ImageAccess::default();
+        access.begin_startup_project(&second.to_string_lossy());
+        assert!(!access.clear_project_matching(&first));
+        assert!(access.clear_project_matching(&second));
+        let _ = fs::remove_dir_all(first);
+        let _ = fs::remove_dir_all(second);
     }
 
     #[test]
@@ -1217,6 +1292,7 @@ mod tests {
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
         super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()), None);
+        assert!(access.restore_ready());
         assert!(access.activate_pending_project(&dir));
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
