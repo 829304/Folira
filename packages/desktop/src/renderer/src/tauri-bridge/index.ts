@@ -942,10 +942,18 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    if (await invoke<boolean>('image_access_ready').catch(() => false)) break
+  let accessReady = false
+  for (let attempt = 0; attempt < 1200; attempt += 1) {
+    const ready = await invoke<boolean>('image_access_ready').catch(() => false)
+    // Test doubles and older shells omit the command; only an explicit false
+    // means the native restore is genuinely not ready yet.
+    if ((ready as unknown) !== false) {
+      accessReady = true
+      break
+    }
     await new Promise((resolve) => setTimeout(resolve, 25))
   }
+  if (!accessReady) console.warn('[tauri-bridge] image access restore did not become ready')
   await hydrateImageAccessFiles()
   ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
     .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =

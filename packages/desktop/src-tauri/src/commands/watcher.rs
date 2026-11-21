@@ -9,7 +9,7 @@
 // One watcher at a time — the sidebar shows one project — so opening another
 // folder replaces the previous watch rather than accumulating them.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -32,11 +32,6 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 fn active_watcher() -> &'static Mutex<Option<RecommendedWatcher>> {
     static WATCHER: OnceLock<Mutex<Option<RecommendedWatcher>>> = OnceLock::new();
     WATCHER.get_or_init(|| Mutex::new(None))
-}
-
-fn active_project_root() -> &'static Mutex<Option<PathBuf>> {
-    static ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
-    ROOT.get_or_init(|| Mutex::new(None))
 }
 
 /// Patterns the user excluded from the tree. Held beside the watcher so event
@@ -246,9 +241,6 @@ pub fn watch_project(
     // alive past the end of this call.
     let mut active = active_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
-    *active_project_root()
-        .lock()
-        .map_err(|e| e.to_string())? = Some(root);
 Ok(())
 }
 
@@ -256,22 +248,8 @@ Ok(())
 pub fn unwatch_project(app: AppHandle, path: Option<String>) {
     // Project lifecycle, not watcher state, owns the grant. A close that
     // arrives after another project opened must not clear the new project or
-    // stop the new watch.
-    let watcher_root = active_project_root()
-        .lock()
-        .ok()
-        .and_then(|root| root.clone());
-    let mismatched_watch = match (path.as_deref(), watcher_root.as_deref()) {
-        (Some(path), Some(root)) => {
-            let expected = std::fs::canonicalize(path).ok();
-            expected.as_deref() != Some(root)
-        }
-        _ => false,
-    };
-    if mismatched_watch {
-        return;
-    }
-    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+    // stop the new watch, so only an actually-cleared grant tears down notify.
+    let cleared = if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
         let cleared = match path.as_deref() {
             Some(path) => access.clear_project_matching(std::path::Path::new(path)),
             None => access.clear_project(),
@@ -279,15 +257,17 @@ pub fn unwatch_project(app: AppHandle, path: Option<String>) {
         if cleared {
             super::image_access::forget_project();
         }
+        cleared
+    } else {
+        false
+    };
+    if !cleared {
+        return;
     }
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
     }
-    if let Ok(mut root) = active_project_root().lock() {
-        *root = None;
-    }
 }
-
 
 /// Watch the files behind open tabs and report changes to them.
 ///
