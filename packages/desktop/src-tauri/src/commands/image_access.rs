@@ -404,7 +404,7 @@ pub async fn image_access_wait_ready(app: AppHandle) -> bool {
     tauri::async_runtime::spawn_blocking(move || {
         let started = std::time::Instant::now();
         while !app.state::<ImageAccess>().restore_ready() {
-            if started.elapsed() > std::time::Duration::from_secs(60) {
+            if started.elapsed() > std::time::Duration::from_secs(120) {
                 return false;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -923,6 +923,21 @@ mod native_store {
         String::from_utf8(read_bounded_bytes(path, limit)?).ok()
     }
 
+    fn file_url_to_path(url: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let rest = url.trim_start_matches('/');
+            if rest.as_bytes().get(1) == Some(&b':') {
+                return PathBuf::from(rest);
+            }
+            return PathBuf::from(format!("\\\\{}", rest.replace('/', "\\")));
+        }
+        #[cfg(not(windows))]
+        {
+            PathBuf::from(url)
+        }
+    }
+
     /// Extract real Markdown image destinations. Code blocks, HTML comments and
     /// inline code never produce an Image event; titles do not hide the target.
     fn markdown_image_targets(text: &str, document: &Path) -> Vec<PathBuf> {
@@ -944,8 +959,10 @@ mod native_store {
             let Ok(decoded) = percent_encoding::percent_decode_str(raw).decode_utf8() else {
                 continue;
             };
-            let raw = decoded.trim_start_matches("file://");
-            let candidate = if Path::new(raw).is_absolute() {
+            let raw = decoded.as_ref();
+            let candidate = if let Some(file_url) = raw.strip_prefix("file://") {
+                file_url_to_path(file_url)
+            } else if Path::new(raw).is_absolute() {
                 PathBuf::from(raw)
             } else {
                 document
@@ -1370,6 +1387,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn dpapi_restore_authorizes_native_project() {
+        let _guard = super::TEST_STATE_LOCK.lock().unwrap();
         let dir = scratch("registry-restore");
         let image = dir.join("image.png");
         fs::write(&image, [1u8]).unwrap();

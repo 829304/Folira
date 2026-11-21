@@ -109,6 +109,8 @@ pub fn run() {
             // Grants can include several MiB of session documents on slow or
             // disconnected media. Restore them off the setup thread; the
             // preview protocol and the bridge wait for `restore_ready`.
+            app.state::<commands::image_access::ImageAccess>()
+                .record_data_root(&image_root);
             let restore_handle = app.handle().clone();
             let preferences_path = data.preferences();
             let session_path = data.dir.join("session.json");
@@ -151,11 +153,6 @@ pub fn run() {
                 );
             });
             app.manage(data);
-            // The untitled-document attachment folder may not exist yet; the
-            // root is still recorded so the first created copy can be allowed.
-            app.state::<commands::image_access::ImageAccess>()
-                .record_data_root(&image_root);
-
             let menu = menu::build_menu(app.handle())?;
             app.set_menu(menu)?;
             startup::trace("menu built");
