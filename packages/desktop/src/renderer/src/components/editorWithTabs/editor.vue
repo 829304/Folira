@@ -2321,6 +2321,7 @@ onMounted(() => {
     return tab ? { markdown: tab.markdown, options: getOptionsFromState(tab) } : null
   }
   refreshImageAccess().catch(() => undefined)
+  ;(window as unknown as { __FOLIRA_EDITOR_MOUNTED__?: boolean }).__FOLIRA_EDITOR_MOUNTED__ = true
   const accessMismatch = (window as unknown as {
     __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean
   }).__FOLIRA_IMAGE_ACCESS_MISMATCH__

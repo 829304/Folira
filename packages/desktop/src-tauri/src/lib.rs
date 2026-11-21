@@ -106,37 +106,50 @@ pub fn run() {
             commands::image_access::init(&data.dir);
             window::create(&handle, &data)?;
             startup::trace("window created");
-            let preferences = std::fs::read_to_string(data.preferences())
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
-            let start_up = preferences
-                .as_ref()
-                .and_then(|value| value.get("startUpAction"))
-                .and_then(|value| value.as_str())
-                .unwrap_or("restoreAll");
-            let start_up = commands::image_access::normalize_startup_action(start_up);
-            let expected_project = match start_up {
-                "folder" => preferences
-                    .as_ref()
-                    .and_then(|value| value.get("defaultDirectoryToOpen"))
-                    .and_then(|value| value.as_str())
-                    .map(str::to_owned),
-                "restoreAll" | "openLastFolder" => std::fs::read_to_string(data.dir.join("session.json"))
+            // Grants can include several MiB of session documents on slow or
+            // disconnected media. Restore them off the setup thread; the
+            // preview protocol and the bridge wait for `restore_ready`.
+            let restore_handle = app.handle().clone();
+            let preferences_path = data.preferences();
+            let session_path = data.dir.join("session.json");
+            std::thread::spawn(move || {
+                let preferences = std::fs::read_to_string(preferences_path)
                     .ok()
-                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                    .and_then(|value| value.get("project").and_then(|value| value.as_str()).map(str::to_owned)),
-                _ => None,
-            };
-            let expected_image_folder = preferences
-                .as_ref()
-                .and_then(|value| value.get("imageFolderPath"))
-                .and_then(|value| value.as_str());
-            commands::image_access::restore(
-                &app.state::<commands::image_access::ImageAccess>(),
-                start_up,
-                expected_project.as_deref(),
-                expected_image_folder,
-            );
+                    .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
+                let start_up = preferences
+                    .as_ref()
+                    .and_then(|value| value.get("startUpAction"))
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("restoreAll");
+                let start_up = commands::image_access::normalize_startup_action(start_up);
+                let expected_project = match start_up {
+                    "folder" => preferences
+                        .as_ref()
+                        .and_then(|value| value.get("defaultDirectoryToOpen"))
+                        .and_then(|value| value.as_str())
+                        .map(str::to_owned),
+                    "restoreAll" | "openLastFolder" => std::fs::read_to_string(&session_path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                        .and_then(|value| {
+                            value
+                                .get("project")
+                                .and_then(|value| value.as_str())
+                                .map(str::to_owned)
+                        }),
+                    _ => None,
+                };
+                let expected_image_folder = preferences
+                    .as_ref()
+                    .and_then(|value| value.get("imageFolderPath"))
+                    .and_then(|value| value.as_str());
+                commands::image_access::restore(
+                    &restore_handle.state::<commands::image_access::ImageAccess>(),
+                    start_up,
+                    expected_project.as_deref(),
+                    expected_image_folder,
+                );
+            });
             app.manage(data);
             // The untitled-document attachment folder may not exist yet; the
             // root is still recorded so the first created copy can be allowed.

@@ -6,11 +6,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+#[cfg(test)]
+use std::sync::Mutex;
 
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Manager};
 
 use super::paths::is_image_path;
+
+#[cfg(test)]
+pub(crate) static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 struct ImageAccessState {
@@ -245,19 +250,27 @@ impl ImageAccess {
         let Ok(mut state) = self.state.write() else {
             return false;
         };
-        let matches = state.current_project.as_ref() == Some(&canonical)
-            || state.pending_project.as_ref() == Some(&canonical);
-        if !matches {
+        let current_matches = state.current_project.as_ref() == Some(&canonical);
+        let pending_matches = state.pending_project.as_ref() == Some(&canonical);
+        let pending_dir_matches = state
+            .pending_project_dirs
+            .iter()
+            .any(|directory| canonical_dir(directory).is_some_and(|directory| directory == canonical));
+        if !current_matches && !pending_matches && !pending_dir_matches {
             return false;
         }
-        let had_grant = state.current_project.is_some()
-            || state.pending_project.is_some()
-            || !state.pending_project_dirs.is_empty();
-        state.project_roots.clear();
-        state.current_project = None;
-        state.pending_project = None;
-        state.pending_project_dirs.clear();
-        had_grant
+        if current_matches {
+            state.project_roots.clear();
+            state.current_project = None;
+        }
+        if pending_matches {
+            state.pending_project = None;
+        }
+        if pending_dir_matches {
+            state.pending_project_dirs
+                .retain(|directory| canonical_dir(directory).map_or(true, |directory| directory != canonical));
+        }
+        true
     }
 
     pub fn forget_project(&self) {
@@ -579,6 +592,15 @@ pub fn handle_image_request(
     };
     let path = Path::new(decoded.as_ref());
     let access = app.state::<ImageAccess>();
+    // The editor mounts before the background grant scan finishes; hold the
+    // image request until it does instead of letting the first paint 403.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !access.restore_ready() {
+        if std::time::Instant::now() > deadline {
+            return error_response(StatusCode::SERVICE_UNAVAILABLE, "image access restore timed out");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     let Some(path) = access.allowed_path(path) else {
         return error_response(StatusCode::FORBIDDEN, "image path is not authorized");
     };
@@ -885,7 +907,7 @@ mod native_store {
     }
 
 
-    fn read_bounded(path: &Path, limit: u64) -> Option<String> {
+    fn read_bounded_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
         use std::io::Read;
 
         let file = std::fs::File::open(path).ok()?;
@@ -894,7 +916,11 @@ mod native_store {
         if bytes.len() as u64 > limit {
             return None;
         }
-        String::from_utf8(bytes).ok()
+        Some(bytes)
+    }
+
+    fn read_bounded(path: &Path, limit: u64) -> Option<String> {
+        String::from_utf8(read_bounded_bytes(path, limit)?).ok()
     }
 
     /// Extract real Markdown image destinations. Code blocks, HTML comments and
@@ -908,9 +934,17 @@ mod native_store {
                 continue;
             };
             let raw = dest_url.as_ref();
-            if raw.is_empty() || raw.starts_with("data:") || raw.starts_with("http") {
+            if raw.is_empty()
+                || raw.starts_with("data:")
+                || raw.starts_with("http://")
+                || raw.starts_with("https://")
+            {
                 continue;
             }
+            let Ok(decoded) = percent_encoding::percent_decode_str(raw).decode_utf8() else {
+                continue;
+            };
+            let raw = decoded.trim_start_matches("file://");
             let candidate = if Path::new(raw).is_absolute() {
                 PathBuf::from(raw)
             } else {
@@ -1054,10 +1088,11 @@ mod native_store {
                     break;
                 }
                 let limit = MAX_DOCUMENT_TEXT.min(remaining);
-                let Some(text) = read_bounded(tab, limit) else {
+                let Some(bytes) = read_bounded_bytes(tab, limit) else {
                     continue;
                 };
-                total = total.saturating_add(text.len() as u64);
+                total = total.saturating_add(bytes.len() as u64);
+                let (text, _) = crate::commands::markdown::decode_text(&bytes, None);
                 for target in markdown_image_targets(&text, tab) {
                     targets.insert(target);
                 }
@@ -1093,6 +1128,22 @@ mod native_store {
     #[cfg(test)]
     mod tests {
         use super::markdown_image_targets;
+
+        #[test]
+        fn markdown_targets_percent_decode() {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("markdown-targets-encoded");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let document = dir.join("doc.md");
+            std::fs::write(&document, b"# doc").unwrap();
+            let real = dir.join("a b.png");
+            std::fs::write(&real, [1u8]).unwrap();
+            let targets = markdown_image_targets("![space](a%20b.png)", &document);
+            assert!(targets.contains(&std::fs::canonicalize(&real).unwrap()));
+            let _ = std::fs::remove_dir_all(dir);
+        }
 
         #[test]
         fn markdown_targets_ignore_code_and_keep_titles() {
@@ -1190,6 +1241,19 @@ mod tests {
         assert_eq!(super::normalize_startup_action("openLastFolder"), "openLastFolder");
         assert_eq!(super::normalize_startup_action("lastSession"), "restoreAll");
         assert_eq!(super::normalize_startup_action("unexpected"), "restoreAll");
+    }
+
+    #[test]
+    fn releasing_one_pending_directory_keeps_the_other() {
+        let first = scratch("pending-release-first");
+        let second = scratch("pending-release-second");
+        let access = ImageAccess::default();
+        access.remember_pending_directory(&first);
+        access.remember_pending_directory(&second);
+        assert!(access.clear_project_matching(&first));
+        assert!(access.activate_pending_project(&second));
+        let _ = fs::remove_dir_all(first);
+        let _ = fs::remove_dir_all(second);
     }
 
     #[test]

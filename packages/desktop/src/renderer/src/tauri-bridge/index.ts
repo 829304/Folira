@@ -911,6 +911,21 @@ export function installTauriBridgeSync(): void {
  * the editor URL args before `bootstrapRenderer()` runs. Awaited once in
  * main.ts after the synchronous install.
  */
+const announceImageAccessMismatch = (
+  dispatch: (channel: string, args: unknown[]) => number
+): void => {
+  if ((window as unknown as { __FOLIRA_EDITOR_MOUNTED__?: boolean }).__FOLIRA_EDITOR_MOUNTED__) {
+    dispatch('mt::show-notification', [{
+      title: t('notifications.imageAccessReauthTitle'),
+      type: 'warning',
+      message: t('notifications.imageAccessReauthMessage')
+    }])
+    return
+  }
+  ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
+    .__FOLIRA_IMAGE_ACCESS_MISMATCH__ = true
+}
+
 export async function installTauriBridge(): Promise<void> {
   if (installed) return
   installed = true
@@ -942,21 +957,21 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
-  const accessReady = await invoke<boolean>('image_access_wait_ready')
-    .then((ready) => ready !== false)
-    .catch(() => false)
-  if (accessReady) {
-    await hydrateImageAccessFiles()
-    ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
-      .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =
-      await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
-  } else {
-    // Fail closed: without the native grant list, hydrating would silently
-    // leave every restored image broken. Reuse the re-authorization notice.
-    console.warn('[tauri-bridge] image access restore did not become ready')
-    ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
-      .__FOLIRA_IMAGE_ACCESS_MISMATCH__ = true
-  }
+  ;(async() => {
+    const accessReady = await invoke<boolean>('image_access_wait_ready')
+      .then((ready) => ready !== false)
+      .catch(() => false)
+    if (accessReady) {
+      await hydrateImageAccessFiles()
+      const mismatch = await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
+      if (mismatch) announceImageAccessMismatch(dispatchLocal)
+    } else {
+      // Fail closed: hydrating an empty grant list would leave every restored
+      // image broken, with no notice. Reuse the re-authorization warning.
+      console.warn('[tauri-bridge] image access restore did not become ready')
+      announceImageAccessMismatch(dispatchLocal)
+    }
+  })().catch(() => undefined)
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(

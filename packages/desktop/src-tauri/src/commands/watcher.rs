@@ -406,6 +406,7 @@ mod tests {
 
     #[test]
     fn activation_does_not_depend_on_watcher_setup() {
+        let _guard = crate::commands::image_access::TEST_STATE_LOCK.lock().unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("watcher-activation");
