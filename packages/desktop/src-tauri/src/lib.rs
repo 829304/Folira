@@ -104,6 +104,8 @@ pub fn run() {
             let image_root = data.dir.join("images");
             app.manage(commands::image_access::ImageAccess::default());
             commands::image_access::init(&data.dir);
+            window::create(&handle, &data)?;
+            startup::trace("window created");
             let preferences = std::fs::read_to_string(data.preferences())
                 .ok()
                 .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
@@ -135,8 +137,6 @@ pub fn run() {
                 expected_project.as_deref(),
                 expected_image_folder,
             );
-            window::create(&handle, &data)?;
-            startup::trace("window created");
             app.manage(data);
             // The untitled-document attachment folder may not exist yet; the
             // root is still recorded so the first created copy can be allowed.
@@ -249,6 +249,7 @@ pub fn run() {
             commands::image_access::image_access_files,
             commands::image_access::image_access_startup_mismatch,
             commands::image_access::image_access_ready,
+            commands::image_access::image_access_wait_ready,
             commands::image_access::pick_image_folder,
             commands::image_access::pick_markdown_file,
             commands::image_access::pick_save_path,

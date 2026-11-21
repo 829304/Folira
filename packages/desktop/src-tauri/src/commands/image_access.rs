@@ -384,6 +384,24 @@ pub fn image_access_ready(app: AppHandle) -> bool {
     app.state::<ImageAccess>().restore_ready()
 }
 
+/// Waits without blocking the window thread; the bridge calls this before it
+/// hydrates file grants or reads the startup mismatch flag.
+#[tauri::command]
+pub async fn image_access_wait_ready(app: AppHandle) -> bool {
+    tauri::async_runtime::spawn_blocking(move || {
+        let started = std::time::Instant::now();
+        while !app.state::<ImageAccess>().restore_ready() {
+            if started.elapsed() > std::time::Duration::from_secs(60) {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        true
+    })
+    .await
+    .unwrap_or(false)
+}
+
 #[tauri::command]
 pub fn image_access_startup_mismatch(app: AppHandle) -> bool {
     app.state::<ImageAccess>().startup_mismatch()
