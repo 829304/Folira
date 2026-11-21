@@ -809,6 +809,36 @@ mod native_store {
         update(|state| state.project = None);
     }
 
+
+    /// Extract real Markdown image destinations. Code blocks, HTML comments and
+    /// inline code never produce an Image event; titles do not hide the target.
+    fn markdown_image_targets(text: &str, document: &Path) -> Vec<PathBuf> {
+        use pulldown_cmark::{Event, Parser, Tag};
+
+        let mut targets = Vec::new();
+        for event in Parser::new(text) {
+            let Event::Start(Tag::Image { dest_url, .. }) = event else {
+                continue;
+            };
+            let raw = dest_url.as_ref();
+            if raw.is_empty() || raw.starts_with("data:") || raw.starts_with("http") {
+                continue;
+            }
+            let candidate = if Path::new(raw).is_absolute() {
+                PathBuf::from(raw)
+            } else {
+                document
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(raw)
+            };
+            if let Ok(canonical) = std::fs::canonicalize(candidate) {
+                targets.push(canonical);
+            }
+        }
+        targets
+    }
+
     pub fn restore(
         access: &ImageAccess,
         start_up: &str,
@@ -844,6 +874,7 @@ mod native_store {
             }
         }
         let session_tabs: Vec<std::path::PathBuf> = if start_up == "restoreAll" {
+            let mut seen = std::collections::HashSet::new();
             std::fs::read_to_string(
                 STATE_DIR
                     .get()
@@ -857,25 +888,43 @@ mod native_store {
             .iter()
             .filter_map(|tab| tab.as_str())
             .filter_map(|tab| std::fs::canonicalize(tab).ok())
+            .filter(|tab| seen.insert(tab.clone()))
             .collect()
         } else {
             Vec::new()
         };
-        let native_tabs: Vec<std::path::PathBuf> = session_tabs
+        let native_documents: std::collections::HashSet<PathBuf> = state
+            .documents
             .iter()
+            .filter_map(|document| std::fs::canonicalize(document).ok())
+            .collect();
+        let mut native_roots = Vec::new();
+        for root in [state.project.as_deref(), state.default_directory.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(root) = super::canonical_dir(Path::new(root)) {
+                native_roots.push(root);
+            }
+        }
+        let save_roots: Vec<PathBuf> = state
+            .save_dirs
+            .iter()
+            .filter_map(|directory| super::canonical_dir(Path::new(directory)))
+            .collect();
+        // Sidebar opens under a restored project and Save-As documents under a
+        // remembered save directory are trusted entries too, not just native
+        // picker files.
+        let trusted_tabs: Vec<PathBuf> = session_tabs
+            .into_iter()
             .filter(|tab| {
-                state.documents.iter().any(|document| {
-                    std::fs::canonicalize(document)
-                        .map(|candidate| candidate == **tab)
-                        .unwrap_or(false)
-                })
+                native_documents.contains(tab)
+                    || native_roots.iter().any(|root| super::path_is_under(tab, root))
+                    || save_roots.iter().any(|root| super::path_is_under(tab, root))
             })
-            .cloned()
             .collect();
         if start_up == "restoreAll" {
-            // The renderer owns session.json, so it can only *select* among
-            // documents Rust remembered from native opens; it cannot add one.
-            for tab in &native_tabs {
+            for tab in &trusted_tabs {
                 access.authorize_document(&tab.to_string_lossy());
             }
         }
@@ -900,57 +949,80 @@ mod native_store {
             }
         }
         if start_up == "restoreAll" {
-            // Historical Save-As directories and explicit files are restored
-            // only when a native-restored session document still references
-            // them, and only from a bounded read of that document.
-            const MAX_SESSION_TEXT: u64 = 2 * 1024 * 1024;
-            let mut session_text = String::new();
-            for tab in &native_tabs {
-                let usable = std::fs::metadata(tab)
-                    .map(|metadata| metadata.is_file() && metadata.len() <= MAX_SESSION_TEXT)
-                    .unwrap_or(false);
-                if usable {
-                    if let Ok(text) = std::fs::read_to_string(tab) {
-                        session_text.push_str(&text);
-                        session_text.push('\n');
-                    }
+            // Parse each trusted document once, with per-document and total
+            // read limits, and collect actual Markdown image destinations.
+            const MAX_DOCUMENT_TEXT: u64 = 2 * 1024 * 1024;
+            const MAX_TOTAL_TEXT: u64 = 8 * 1024 * 1024;
+            let mut targets = std::collections::HashSet::new();
+            let mut total = 0u64;
+            for tab in &trusted_tabs {
+                let Some(metadata) = std::fs::metadata(tab).ok() else {
+                    continue;
+                };
+                if !metadata.is_file() || metadata.len() > MAX_DOCUMENT_TEXT {
+                    continue;
+                }
+                if total.saturating_add(metadata.len()) > MAX_TOTAL_TEXT {
+                    break;
+                }
+                let Ok(text) = std::fs::read_to_string(tab) else {
+                    continue;
+                };
+                total += metadata.len();
+                for target in markdown_image_targets(&text, tab) {
+                    targets.insert(target);
                 }
             }
-            let mentioned = |path: &Path| {
-                let display = super::ImageAccess::display_path(path);
-                let forward = display.replace('\\', "/");
-                let mut found = false;
-                for target in [display.as_str(), forward.as_str()] {
-                    for prefix in ["(", "\"", "'"] {
-                        for suffix in [")", "\"", "'"] {
-                            if session_text.contains(&format!("{prefix}{target}{suffix}")) {
-                                found = true;
-                            }
-                        }
-                    }
-                }
-                found
-            };
             for directory in &state.save_dirs {
                 let directory_path = Path::new(directory);
                 let canonical = super::canonical_dir(directory_path);
-                let used_by_tab = canonical.is_some_and(|directory| {
-                    native_tabs
+                let used_by_tab = canonical.as_ref().is_some_and(|directory| {
+                    trusted_tabs
                         .iter()
-                        .any(|tab| super::path_is_under(tab, &directory))
+                        .any(|tab| super::path_is_under(tab, directory))
                 });
-                if used_by_tab || mentioned(directory_path) {
+                let referenced = canonical.as_ref().is_some_and(|directory| {
+                    targets.iter().any(|target| super::path_is_under(target, directory))
+                });
+                if used_by_tab || referenced {
                     access.record_directory(directory_path);
                 }
             }
             for file in &state.files {
-                let file_path = Path::new(file);
-                if mentioned(file_path) {
-                    let _ = access.allow_file(file_path);
+                if let Ok(canonical) = std::fs::canonicalize(file) {
+                    if targets.contains(&canonical) {
+                        let _ = access.allow_file(Path::new(file));
+                    }
                 }
             }
         }
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::markdown_image_targets;
+
+        #[test]
+        fn markdown_targets_ignore_code_and_keep_titles() {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("target")
+                .join("markdown-targets");
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let document = dir.join("doc.md");
+            std::fs::write(&document, b"# doc").unwrap();
+            let real = dir.join("real.png");
+            let code = dir.join("code.png");
+            std::fs::write(&real, [1u8]).unwrap();
+            std::fs::write(&code, [1u8]).unwrap();
+            let text = "![real](real.png \"caption\")\n\n```\n![code](code.png)\n```\n";
+            let targets = markdown_image_targets(text, &document);
+            assert!(targets.contains(&std::fs::canonicalize(&real).unwrap()));
+            assert!(!targets.contains(&std::fs::canonicalize(&code).unwrap()));
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
 }
 
 #[cfg(windows)]

@@ -55,6 +55,7 @@ base64 = "0.23"
 tempfile = "3"
 # Preview requests put the absolute image path in the custom-protocol URL.
 percent-encoding = "2"
+pulldown-cmark = "0.12"
 
 # Persist the project/document/image-folder paths the OS itself selected. The
 # renderer can write preferences/session files, so those cannot authorize image

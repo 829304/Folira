@@ -9,7 +9,7 @@ import notice from '../services/notification'
 import { t } from '../i18n'
 import { getFileStateFromData } from './help'
 import { useLayoutStore } from './layout'
-import { noteActiveProject } from '@/tauri-bridge/project'
+import { noteActiveProject, releaseProject } from '@/tauri-bridge/project'
 import { useEditorStore } from './editor'
 import { debouncedSendBufferedState, noteUserSessionChange } from './bufferedState'
 import type { TreeNode } from '../components/sideBar/types'
@@ -141,11 +141,13 @@ export const useProjectStore = defineStore('project', () => {
       if (projectTree.value?.pathname === rootDirectory) return
       OPEN_PROJECT(rootDirectory, { scheduleBufferUpdate: false })
     } else {
+      const hadProject = projectTree.value !== null
       projectTree.value = null
       pendingTreeEvents.value = []
       noteActiveProject(null)
-      // Startup restore must not consume a pending project credential before
-      // the startup plan has opened its project.
+      // Startup restore with nothing to restore must not consume a pending
+      // project credential; clearing an actually-open tree is a real close.
+      if (hadProject) releaseProject().catch(() => undefined)
     }
   }
 
