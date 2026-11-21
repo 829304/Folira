@@ -944,12 +944,19 @@ export async function installTauriBridge(): Promise<void> {
 
   const accessReady = await invoke<boolean>('image_access_wait_ready')
     .then((ready) => ready !== false)
-    .catch(() => true)
-  if (!accessReady) console.warn('[tauri-bridge] image access restore did not become ready')
-  await hydrateImageAccessFiles()
-  ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
-    .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =
-    await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
+    .catch(() => false)
+  if (accessReady) {
+    await hydrateImageAccessFiles()
+    ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
+      .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =
+      await invoke<boolean>('image_access_startup_mismatch').catch(() => false)
+  } else {
+    // Fail closed: without the native grant list, hydrating would silently
+    // leave every restored image broken. Reuse the re-authorization notice.
+    console.warn('[tauri-bridge] image access restore did not become ready')
+    ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
+      .__FOLIRA_IMAGE_ACCESS_MISMATCH__ = true
+  }
   installTabShortcuts(dispatchLocal, boot.platform)
   installWindowEvents(dispatchLocal)
   registerEvent(
