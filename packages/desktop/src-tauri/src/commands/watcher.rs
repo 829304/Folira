@@ -9,7 +9,7 @@
 // One watcher at a time — the sidebar shows one project — so opening another
 // folder replaces the previous watch rather than accumulating them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -32,6 +32,11 @@ const DEBOUNCE: Duration = Duration::from_millis(250);
 fn active_watcher() -> &'static Mutex<Option<RecommendedWatcher>> {
     static WATCHER: OnceLock<Mutex<Option<RecommendedWatcher>>> = OnceLock::new();
     WATCHER.get_or_init(|| Mutex::new(None))
+}
+
+fn active_watch_root() -> &'static Mutex<Option<PathBuf>> {
+    static ROOT: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    ROOT.get_or_init(|| Mutex::new(None))
 }
 
 /// Patterns the user excluded from the tree. Held beside the watcher so event
@@ -221,6 +226,14 @@ pub fn watch_project(
     }
 
     *tree_exclusions().lock().map_err(|e| e.to_string())? = glob::compile(&exclusions);
+    // A new project replaces the old watch; a failed new watch must not leave
+    // the previous root recorded as if it were still current.
+    if let Ok(mut active) = active_watcher().lock() {
+        *active = None;
+    }
+    if let Ok(mut current) = active_watch_root().lock() {
+        *current = None;
+    }
 
     let handle = app.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| match result
@@ -241,15 +254,30 @@ pub fn watch_project(
     // alive past the end of this call.
     let mut active = active_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
+    *active_watch_root().lock().map_err(|e| e.to_string())? = Some(
+        std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone()),
+    );
 Ok(())
 }
 
 #[tauri::command]
 pub fn unwatch_project(app: AppHandle, path: Option<String>) {
-    // Project lifecycle, not watcher state, owns the grant. A close that
-    // arrives after another project opened must not clear the new project or
-    // stop the new watch, so only an actually-cleared grant tears down notify.
-    let cleared = if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
+    // A late release for the previous project must not tear down the new
+    // project's watch; only a release that owns the watched root may proceed.
+    let requested = path.as_ref().map(std::path::PathBuf::from);
+    let watched = active_watch_root().lock().ok().and_then(|root| root.clone());
+    let owns_watch = match (requested.as_ref(), watched.as_ref()) {
+        (Some(requested), Some(watched)) => {
+            std::fs::canonicalize(requested).ok().as_ref() == Some(watched)
+                || requested == watched
+        }
+        (Some(_), None) => true,
+        (None, _) => true,
+    };
+    if !owns_watch {
+        return;
+    }
+    if let Some(access) = app.try_state::<super::image_access::ImageAccess>() {
         let cleared = match path.as_deref() {
             Some(path) => access.clear_project_matching(std::path::Path::new(path)),
             None => access.clear_project(),
@@ -257,15 +285,12 @@ pub fn unwatch_project(app: AppHandle, path: Option<String>) {
         if cleared {
             super::image_access::forget_project();
         }
-        cleared
-    } else {
-        false
-    };
-    if !cleared {
-        return;
     }
     if let Ok(mut active) = active_watcher().lock() {
         *active = None;
+    }
+    if let Ok(mut current) = active_watch_root().lock() {
+        *current = None;
     }
 }
 
