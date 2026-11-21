@@ -6,6 +6,7 @@ import { describe, expect, it, beforeEach, vi } from 'vitest'
 
 const openFileAsTab = vi.fn()
 const loadProjectTreeForRestore = vi.fn()
+const waitForImageAccessRestore = vi.fn().mockResolvedValue(undefined)
 const readSessionSnapshot = vi.fn()
 const writeSessionSnapshot = vi.fn()
 const drainSessionWrites = vi.fn()
@@ -13,7 +14,8 @@ const notify = vi.fn()
 
 vi.mock('@/tauri-bridge', () => ({
   openFileAsTab: (...args: unknown[]) => openFileAsTab(...args),
-  loadProjectTreeForRestore: (...args: unknown[]) => loadProjectTreeForRestore(...args)
+  loadProjectTreeForRestore: (...args: unknown[]) => loadProjectTreeForRestore(...args),
+  waitForImageAccessRestore: () => waitForImageAccessRestore()
 }))
 vi.mock('@/tauri-bridge/session', () => ({
   readSessionSnapshot: (...args: unknown[]) => readSessionSnapshot(...args),

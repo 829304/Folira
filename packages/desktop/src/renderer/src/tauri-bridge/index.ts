@@ -911,6 +911,11 @@ export function installTauriBridgeSync(): void {
  * the editor URL args before `bootstrapRenderer()` runs. Awaited once in
  * main.ts after the synchronous install.
  */
+let imageAccessRestore: Promise<void> = Promise.resolve()
+
+/** Resolves once native grants are hydrated; session restore waits on it. */
+export const waitForImageAccessRestore = (): Promise<void> => imageAccessRestore
+
 const announceImageAccessMismatch = (
   dispatch: (channel: string, args: unknown[]) => number
 ): void => {
@@ -957,7 +962,7 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
-  ;(async() => {
+  imageAccessRestore = (async() => {
     const accessReady = await invoke<boolean>('image_access_wait_ready')
       .then((ready) => ready !== false)
       .catch(() => false)

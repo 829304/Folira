@@ -10,7 +10,7 @@ import { watch } from 'vue'
 
 import notice from '@/services/notification'
 import { t } from '@/i18n'
-import { openFileAsTab, loadProjectTreeForRestore } from '@/tauri-bridge'
+import { openFileAsTab, loadProjectTreeForRestore, waitForImageAccessRestore } from '@/tauri-bridge'
 import { readSessionSnapshot } from '@/tauri-bridge/session'
 import type { SessionSnapshot } from '@shared/types/session'
 import { useEditorStore } from './editor'
@@ -237,6 +237,9 @@ export const startStartupSession = async(): Promise<void> => {
 
   holdOpenRequests()
   beginSessionRestore()
+  // Opening the project calls watch_project; it needs the background grant
+  // restore to have installed any pending project first.
+  await waitForImageAccessRestore()
   setOpenPathHandler(processOpenPath)
 
   const initialPaths = (window as unknown as {
