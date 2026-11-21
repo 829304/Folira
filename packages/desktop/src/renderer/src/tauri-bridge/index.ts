@@ -942,6 +942,10 @@ export async function installTauriBridge(): Promise<void> {
   // editor's whenever a folder was opened.
   if (windowType !== 'editor') return
 
+  for (let attempt = 0; attempt < 80; attempt += 1) {
+    if (await invoke<boolean>('image_access_ready').catch(() => false)) break
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
   await hydrateImageAccessFiles()
   ;(window as unknown as { __FOLIRA_IMAGE_ACCESS_MISMATCH__?: boolean })
     .__FOLIRA_IMAGE_ACCESS_MISMATCH__ =

@@ -242,14 +242,22 @@ impl ImageAccess {
         let Some(canonical) = canonical_dir(expected) else {
             return false;
         };
-        if let Ok(state) = self.state.read() {
-            let matches = state.current_project.as_ref() == Some(&canonical)
-                || state.pending_project.as_ref() == Some(&canonical);
-            if !matches {
-                return false;
-            }
+        let Ok(mut state) = self.state.write() else {
+            return false;
+        };
+        let matches = state.current_project.as_ref() == Some(&canonical)
+            || state.pending_project.as_ref() == Some(&canonical);
+        if !matches {
+            return false;
         }
-        self.clear_project()
+        let had_grant = state.current_project.is_some()
+            || state.pending_project.is_some()
+            || !state.pending_project_dirs.is_empty();
+        state.project_roots.clear();
+        state.current_project = None;
+        state.pending_project = None;
+        state.pending_project_dirs.clear();
+        had_grant
     }
 
     pub fn forget_project(&self) {
@@ -833,13 +841,19 @@ mod native_store {
     }
 
     pub fn remember_save_document(path: &Path) {
-        let Ok(canonical) = std::fs::canonicalize(path) else {
+        // A new Save-As target does not exist yet; canonicalize the parent and
+        // keep the requested filename instead of dropping the record.
+        let Some(parent) = path.parent().and_then(super::canonical_dir) else {
             return;
         };
-        if !super::is_markdown_file(&canonical) {
+        let Some(name) = path.file_name() else {
+            return;
+        };
+        let candidate = parent.join(name);
+        if !super::is_markdown_file(Path::new(name)) {
             return;
         }
-        let next = canonical.to_string_lossy().into_owned();
+        let next = candidate.to_string_lossy().into_owned();
         update(|state| {
             if !state.save_documents.iter().any(|entry| entry == &next) {
                 state.save_documents.insert(0, next);
@@ -1112,11 +1126,15 @@ pub fn remember_save_document(_path: &std::path::Path) {}
 pub fn forget_project() {}
 #[cfg(not(windows))]
 pub fn restore(
-    _access: &ImageAccess,
+    access: &ImageAccess,
     _start_up: &str,
     _expected_project: Option<&str>,
     _expected_image_folder: Option<&str>,
-) {}
+) {
+    if let Ok(mut state) = access.state.write() {
+        state.restore_ready = true;
+    }
+}
 
 #[cfg(test)]
 mod tests {
