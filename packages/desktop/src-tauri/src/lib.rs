@@ -65,8 +65,8 @@ pub fn run() {
         )
         // Preview files are served through a validating custom protocol rather
         // than the asset protocol, whose scope would have to cover the disk.
-        .register_uri_scheme_protocol("foliraimg", |ctx, request| {
-            commands::image_access::handle_image_request(ctx.app_handle(), request)
+        .register_asynchronous_uri_scheme_protocol("foliraimg", |ctx, request, responder| {
+            commands::image_access::handle_image_request(ctx.app_handle(), request, responder)
         })
         .setup(|app| {
             // Resolve where this install keeps its data before anything writes

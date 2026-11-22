@@ -235,20 +235,19 @@ export const startStartupSession = async(): Promise<void> => {
   if (started) return
   started = true
 
+  // Capture both before the first await: a project opened while the grant
+  // scan runs is a manual choice, not the pre-startup state to replace.
+  const initialPaths = (window as unknown as {
+    __MT_INITIAL_PATHS__?: string[]
+  }).__MT_INITIAL_PATHS__ ?? []
+  const previousProject = useProjectStore().projectTree
+
   holdOpenRequests()
   beginSessionRestore()
   // Opening the project calls watch_project; it needs the background grant
   // restore to have installed any pending project first.
   await waitForImageAccessRestore()
   setOpenPathHandler(processOpenPath)
-
-  const initialPaths = (window as unknown as {
-    __MT_INITIAL_PATHS__?: string[]
-  }).__MT_INITIAL_PATHS__ ?? []
-  // Own the project as it stood before any startup await. A project the user
-  // opens while preferences/snapshot are loading must not be replaced by the
-  // restored project.
-  const previousProject = useProjectStore().projectTree
   enqueueOpenPaths(initialPaths)
 
   const restoreEnabled = (window as unknown as {

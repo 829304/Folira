@@ -35,6 +35,7 @@ struct ImageAccessState {
     current_project: Option<PathBuf>,
     startup_mismatch: bool,
     restore_ready: bool,
+    image_folder_override: Option<PathBuf>,
     config_roots: Vec<PathBuf>,
     data_roots: Vec<PathBuf>,
     files: HashSet<PathBuf>,
@@ -282,6 +283,29 @@ impl ImageAccess {
         let next = root.and_then(canonical_dir).into_iter().collect();
         if let Ok(mut state) = self.state.write() {
             state.config_roots = next;
+        }
+    }
+
+    /// A folder chosen while startup restore is still scanning wins over the
+    /// snapshot it read before the picker ran.
+    pub fn remember_runtime_image_folder(&self, root: &Path) {
+        let Some(canonical) = canonical_dir(root) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            state.image_folder_override = Some(canonical.clone());
+            state.config_roots = vec![canonical];
+        }
+    }
+
+    pub fn record_startup_image_folder(&self, root: &Path) {
+        let Some(canonical) = canonical_dir(root) else {
+            return;
+        };
+        if let Ok(mut state) = self.state.write() {
+            if state.image_folder_override.is_none() {
+                state.config_roots = vec![canonical];
+            }
         }
     }
 
@@ -539,7 +563,7 @@ pub async fn pick_image_folder(app: AppHandle) -> Option<String> {
 
     let folder = app.dialog().file().blocking_pick_folder()?;
     let path = folder.into_path().ok()?;
-    app.state::<ImageAccess>().record_config_root(Some(&path));
+    app.state::<ImageAccess>().remember_runtime_image_folder(&path);
     remember_image_folder(&path);
     Some(path.to_string_lossy().into_owned())
 }
@@ -585,34 +609,55 @@ pub async fn pick_save_path(
 pub fn handle_image_request(
     app: &AppHandle,
     request: tauri::http::Request<Vec<u8>>,
-) -> Response<Vec<u8>> {
+    responder: tauri::UriSchemeResponder,
+) {
     let encoded = request.uri().path().trim_start_matches('/');
     let Ok(decoded) = percent_encoding::percent_decode_str(encoded).decode_utf8() else {
-        return error_response(StatusCode::BAD_REQUEST, "image path is not UTF-8");
+        responder.respond(error_response(StatusCode::BAD_REQUEST, "image path is not UTF-8"));
+        return;
     };
-    let path = Path::new(decoded.as_ref());
+    let path = PathBuf::from(decoded.as_ref());
     let access = app.state::<ImageAccess>();
-    // The editor mounts before the background grant scan finishes; hold the
-    // image request until it does instead of letting the first paint 403.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-    while !access.restore_ready() {
-        if std::time::Instant::now() > deadline {
-            return error_response(StatusCode::SERVICE_UNAVAILABLE, "image access restore timed out");
-        }
-        std::thread::sleep(std::time::Duration::from_millis(10));
+    // Already-authorized images must not wait for an unrelated session scan.
+    if let Some(allowed) = access.allowed_path(&path) {
+        responder.respond(serve_image(&allowed));
+        return;
     }
-    let Some(path) = access.allowed_path(path) else {
-        return error_response(StatusCode::FORBIDDEN, "image path is not authorized");
-    };
-    if !is_image_path(&path) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let access = app.state::<ImageAccess>();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !access.restore_ready() {
+            if std::time::Instant::now() > deadline {
+                responder.respond(error_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "image access restore timed out",
+                ));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let Some(path) = access.allowed_path(&path) else {
+            responder.respond(error_response(
+                StatusCode::FORBIDDEN,
+                "image path is not authorized",
+            ));
+            return;
+        };
+        responder.respond(serve_image(&path));
+    });
+}
+
+fn serve_image(path: &Path) -> Response<Vec<u8>> {
+    if !is_image_path(path) {
         return error_response(StatusCode::NOT_FOUND, "path is not an image file");
     }
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = std::fs::read(path) else {
         return error_response(StatusCode::NOT_FOUND, "image file cannot be read");
     };
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, content_type(&path))
+        .header(header::CONTENT_TYPE, content_type(path))
         .header(header::CACHE_CONTROL, "no-store")
         .body(bytes)
         .unwrap_or_else(|_| error_response(StatusCode::INTERNAL_SERVER_ERROR, "response error"))
@@ -1084,7 +1129,7 @@ mod native_store {
         });
         if folder_matches {
             if let Some(folder) = state.image_folder.as_deref() {
-                access.record_config_root(Some(Path::new(folder)));
+                access.record_startup_image_folder(Path::new(folder));
             }
         } else if expected_folder.is_some() || state.image_folder.is_some() {
             eprintln!("[native_store] image folder does not match the preference");
@@ -1269,6 +1314,23 @@ mod tests {
         access.remember_pending_directory(&second);
         assert!(access.clear_project_matching(&first));
         assert!(access.activate_pending_project(&second));
+        let _ = fs::remove_dir_all(first);
+        let _ = fs::remove_dir_all(second);
+    }
+
+    #[test]
+    fn runtime_image_folder_wins_over_startup_snapshot() {
+        let first = scratch("folder-old");
+        let second = scratch("folder-new");
+        let access = ImageAccess::default();
+        let second_image = second.join("a.png");
+        let first_image = first.join("a.png");
+        fs::write(&second_image, [1u8]).unwrap();
+        fs::write(&first_image, [1u8]).unwrap();
+        access.remember_runtime_image_folder(&second);
+        access.record_startup_image_folder(&first);
+        assert!(access.allows(&second_image));
+        assert!(!access.allows(&first_image));
         let _ = fs::remove_dir_all(first);
         let _ = fs::remove_dir_all(second);
     }
