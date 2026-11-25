@@ -244,11 +244,13 @@ export const startStartupSession = async(): Promise<void> => {
 
   holdOpenRequests()
   beginSessionRestore()
+  // Queue the cold-start paths before waiting so a second-instance request
+  // that arrives during the scan cannot overtake them.
+  enqueueOpenPaths(initialPaths)
   // Opening the project calls watch_project; it needs the background grant
   // restore to have installed any pending project first.
   await waitForImageAccessRestore()
   setOpenPathHandler(processOpenPath)
-  enqueueOpenPaths(initialPaths)
 
   const restoreEnabled = (window as unknown as {
     __MT_RESTORE_SESSION__?: boolean

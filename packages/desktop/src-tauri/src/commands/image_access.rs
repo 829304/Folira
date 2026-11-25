@@ -5,9 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
-#[cfg(test)]
-use std::sync::Mutex;
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, RwLock};
 
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Manager};
@@ -616,36 +614,99 @@ pub fn handle_image_request(
         responder.respond(error_response(StatusCode::BAD_REQUEST, "image path is not UTF-8"));
         return;
     };
-    let path = PathBuf::from(decoded.as_ref());
-    let access = app.state::<ImageAccess>();
-    // Already-authorized images must not wait for an unrelated session scan.
-    if let Some(allowed) = access.allowed_path(&path) {
-        responder.respond(serve_image(&allowed));
+    // Decode only; path checks and reads happen on the bounded image workers.
+    let job = ImageJob {
+        app: app.clone(),
+        path: PathBuf::from(decoded.as_ref()),
+        responder,
+    };
+    if let Err(err) = image_queue().send(job) {
+        err.0.responder.respond(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "image worker stopped",
+        ));
+    }
+}
+
+struct ImageJob {
+    app: AppHandle,
+    path: PathBuf,
+    responder: tauri::UriSchemeResponder,
+}
+
+fn image_queue() -> &'static mpsc::Sender<ImageJob> {
+    static QUEUE: OnceLock<mpsc::Sender<ImageJob>> = OnceLock::new();
+    QUEUE.get_or_init(|| {
+        let (sender, receiver) = mpsc::channel::<ImageJob>();
+        let receiver = Arc::new(Mutex::new(receiver));
+        for _ in 0..4 {
+            let receiver = receiver.clone();
+            std::thread::spawn(move || loop {
+                let job = match receiver.lock() {
+                    Ok(receiver) => receiver.recv(),
+                    Err(_) => return,
+                };
+                let Ok(job) = job else {
+                    return;
+                };
+                process_image_job(job);
+            });
+        }
+        sender
+    })
+}
+
+fn process_image_job(job: ImageJob) {
+    let access = job.app.state::<ImageAccess>();
+    if let Some(path) = access.allowed_path(&job.path) {
+        job.responder.respond(serve_image(&path));
         return;
     }
-    let app = app.clone();
-    std::thread::spawn(move || {
-        let access = app.state::<ImageAccess>();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-        while !access.restore_ready() {
-            if std::time::Instant::now() > deadline {
-                responder.respond(error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "image access restore timed out",
-                ));
-                return;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let Some(path) = access.allowed_path(&path) else {
-            responder.respond(error_response(
-                StatusCode::FORBIDDEN,
-                "image path is not authorized",
-            ));
-            return;
+    if !wait_restore_ready() {
+        job.responder.respond(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "image access restore timed out",
+        ));
+        return;
+    }
+    let Some(path) = access.allowed_path(&job.path) else {
+        job.responder.respond(error_response(
+            StatusCode::FORBIDDEN,
+            "image path is not authorized",
+        ));
+        return;
+    };
+    job.responder.respond(serve_image(&path));
+}
+
+fn restore_signal() -> &'static (Mutex<bool>, Condvar) {
+    static SIGNAL: OnceLock<(Mutex<bool>, Condvar)> = OnceLock::new();
+    SIGNAL.get_or_init(|| (Mutex::new(false), Condvar::new()))
+}
+
+pub(crate) fn mark_restore_ready() {
+    let (ready, signal) = restore_signal();
+    if let Ok(mut ready) = ready.lock() {
+        *ready = true;
+    }
+    signal.notify_all();
+}
+
+fn wait_restore_ready() -> bool {
+    let (ready, signal) = restore_signal();
+    let Ok(mut ready) = ready.lock() else {
+        return false;
+    };
+    while !*ready {
+        let Ok((next, timeout)) = signal.wait_timeout(ready, std::time::Duration::from_secs(120)) else {
+            return false;
         };
-        responder.respond(serve_image(&path));
-    });
+        ready = next;
+        if timeout.timed_out() && !*ready {
+            return false;
+        }
+    }
+    true
 }
 
 fn serve_image(path: &Path) -> Response<Vec<u8>> {
@@ -1185,6 +1246,7 @@ mod native_store {
         if let Ok(mut state) = access.state.write() {
             state.restore_ready = true;
         }
+        super::mark_restore_ready();
     }
 
     #[cfg(test)]
@@ -1265,6 +1327,7 @@ pub fn restore(
     if let Ok(mut state) = access.state.write() {
         state.restore_ready = true;
     }
+    mark_restore_ready();
 }
 
 #[cfg(test)]
