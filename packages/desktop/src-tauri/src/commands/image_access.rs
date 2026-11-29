@@ -428,9 +428,9 @@ pub async fn image_access_wait_ready(app: AppHandle) -> bool {
         if app.state::<ImageAccess>().restore_ready() {
             return true;
         }
-        // The preview pipeline waits on the same signal, so readiness has one
+        // The preview gates wait on the same signal, so readiness has one
         // source instead of one poll loop per caller.
-        image_pipeline().wait_restore(IMAGE_REQUEST_TIMEOUT)
+        restore_signal().wait_ready(IMAGE_REQUEST_TIMEOUT)
     })
     .await
     .unwrap_or(false)
@@ -740,10 +740,6 @@ impl<J: PendingRequest> Pipeline<J> {
     fn open_restore(&self) {
         self.gate.open();
     }
-
-    fn wait_restore(&self, timeout: Duration) -> bool {
-        self.gate.wait_ready(timeout)
-    }
 }
 
 /// The one consumer of the inbox: every request is adjudicated here, in
@@ -845,6 +841,13 @@ fn refusal_response(refusal: Refusal) -> Response<Vec<u8>> {
     }
 }
 
+/// Authorization at the reader: a grant can be revoked while a request waits
+/// for a reader, so the decision is repeated immediately before the read. An
+/// `Err` is always the 403 refusal, never a path to serve.
+fn reader_allowed_path(access: &ImageAccess, path: &Path) -> Result<PathBuf, Refusal> {
+    access.allowed_path(path).ok_or(Refusal::Unauthorized)
+}
+
 /// One reader: the only slow step it holds is the read itself, which is what
 /// keeps the pool at four concurrent file reads.
 fn serve_image_job(job: ImageJob) {
@@ -860,12 +863,12 @@ fn serve_image_job(job: ImageJob) {
     // canonical path is resolved and checked again right before the read.
     let app = job.app.clone();
     let access = app.state::<ImageAccess>();
-    let Some(path) = access.allowed_path(&job.path) else {
-        job.responder.respond(error_response(
-            StatusCode::FORBIDDEN,
-            "image path is not authorized",
-        ));
-        return;
+    let path = match reader_allowed_path(&access, &job.path) {
+        Ok(path) => path,
+        Err(refusal) => {
+            job.responder.respond(refusal_response(refusal));
+            return;
+        }
     };
     // Canonicalization is filesystem I/O of its own, so the deadline is
     // checked once more here. `serve_image` is the only step left without one,
@@ -951,18 +954,88 @@ fn settle_after_restore<J>(
     }
 }
 
-/// The shared restore latch for preview requests: one ready flag, one
-/// condition variable, and the bounded set of requests that arrived before it
-/// opened.
-struct RestoreGate<J> {
-    shared: Mutex<GateState<J>>,
-    signal: Condvar,
-    pending_limit: usize,
+/// The process-wide restore-ready latch. The bridge and every preview gate wait
+/// on this one signal, so opening it is the single transition from "restore may
+/// still grant paths" to "the allowlist is final".
+struct RestoreSignal {
+    ready: Mutex<bool>,
+    /// Also carries the gates' park notifications: a waiter woken here re-reads
+    /// the flag and the parked requests under the same readiness lock, so an
+    /// open cannot be missed.
+    wake: Condvar,
 }
 
-struct GateState<J> {
-    ready: bool,
-    jobs: Vec<J>,
+impl RestoreSignal {
+    fn new() -> Self {
+        Self {
+            ready: Mutex::new(false),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn open(&self) {
+        if let Ok(mut ready) = self.ready.lock() {
+            *ready = true;
+            self.wake.notify_all();
+        }
+    }
+
+    /// Wait for restore or for `timeout` to pass; returns whether it is open.
+    /// Every caller shares this one condition variable instead of polling.
+    fn wait_ready(&self, timeout: Duration) -> bool {
+        let Ok(mut ready) = self.ready.lock() else {
+            return false;
+        };
+        let deadline = Instant::now() + timeout;
+        while !*ready {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            match self.wake.wait_timeout(ready, remaining) {
+                Ok((next, timeout)) => {
+                    ready = next;
+                    if timeout.timed_out() && !*ready {
+                        return false;
+                    }
+                }
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+/// The shared signal for this process.
+fn restore_signal() -> Arc<RestoreSignal> {
+    static SIGNAL: OnceLock<Arc<RestoreSignal>> = OnceLock::new();
+    SIGNAL.get_or_init(|| Arc::new(RestoreSignal::new())).clone()
+}
+
+/// Close the shared signal again so a test can exercise the pre-restore window.
+/// Tests that touch it hold `TEST_STATE_LOCK`, which the restore tests also hold.
+#[cfg(test)]
+fn reset_restore_signal() {
+    if let Ok(mut ready) = restore_signal().ready.lock() {
+        *ready = false;
+    }
+}
+
+#[cfg(test)]
+fn restore_signal_ready() -> bool {
+    restore_signal()
+        .ready
+        .lock()
+        .map(|ready| *ready)
+        .unwrap_or(false)
+}
+
+/// The shared restore latch for preview requests: the process signal plus the
+/// bounded set of requests parked before it opened.
+struct RestoreGate<J> {
+    signal: Arc<RestoreSignal>,
+    jobs: Mutex<Vec<J>>,
+    pending_limit: usize,
 }
 
 /// What the restore waiter learned when it woke up.
@@ -989,50 +1062,31 @@ enum Parking<J> {
 
 impl<J> RestoreGate<J> {
     fn new() -> Self {
-        Self::with_limit(PENDING_LIMIT)
+        Self::on_signal(restore_signal(), PENDING_LIMIT)
     }
 
-    fn with_limit(pending_limit: usize) -> Self {
+    fn on_signal(signal: Arc<RestoreSignal>, pending_limit: usize) -> Self {
         Self {
-            shared: Mutex::new(GateState {
-                ready: false,
-                jobs: Vec::new(),
-            }),
-            signal: Condvar::new(),
+            signal,
+            jobs: Mutex::new(Vec::new()),
             pending_limit,
         }
     }
 
-    fn open(&self) {
-        if let Ok(mut state) = self.shared.lock() {
-            state.ready = true;
-        }
-        self.signal.notify_all();
+    #[cfg(test)]
+    fn with_limit(pending_limit: usize) -> Self {
+        Self::on_signal(Arc::new(RestoreSignal::new()), pending_limit)
     }
 
-    /// Wait for restore or for `timeout` to pass; returns whether it is open.
-    /// Every caller shares this one condition variable instead of polling.
-    fn wait_ready(&self, timeout: Duration) -> bool {
-        let Ok(mut state) = self.shared.lock() else {
-            return false;
-        };
-        let deadline = Instant::now() + timeout;
-        while !state.ready {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return false;
-            }
-            match self.signal.wait_timeout(state, remaining) {
-                Ok((next, timeout)) => {
-                    state = next;
-                    if timeout.timed_out() && !state.ready {
-                        return false;
-                    }
-                }
-                Err(_) => return false,
-            }
-        }
-        true
+    fn open(&self) {
+        self.signal.open();
+    }
+
+    /// How many requests are parked. Tests use it to wait until a request has
+    /// been adjudicated before changing the allowlist again.
+    #[cfg(test)]
+    fn pending(&self) -> usize {
+        self.jobs.lock().map(|jobs| jobs.len()).unwrap_or(0)
     }
 }
 
@@ -1042,52 +1096,65 @@ impl<J: PendingRequest> RestoreGate<J> {
     /// settle it instead of losing it; at the cap it is refused instead of
     /// growing the pending list.
     fn park(&self, job: J) -> Parking<J> {
-        match self.shared.lock() {
-            Ok(mut state) if !state.ready => {
-                if state.jobs.len() >= self.pending_limit {
-                    return Parking::Full(job);
-                }
-                state.jobs.push(job);
-                self.signal.notify_all();
-                Parking::Parked
-            }
-            Ok(_) => Parking::Open(job),
-            Err(_) => Parking::Broken(job),
+        let Ok(ready) = self.signal.ready.lock() else {
+            return Parking::Broken(job);
+        };
+        if *ready {
+            return Parking::Open(job);
         }
+        let Ok(mut jobs) = self.jobs.lock() else {
+            return Parking::Broken(job);
+        };
+        if jobs.len() >= self.pending_limit {
+            return Parking::Full(job);
+        }
+        jobs.push(job);
+        drop(jobs);
+        // The waiter inspects `ready` and the parked list under this same lock,
+        // so a push here cannot be missed by a concurrent open.
+        self.signal.wake.notify_all();
+        Parking::Parked
     }
 
     /// Wait for restore, handing back requests as they pass their deadline so a
     /// stalled restore cannot hold them forever. Once ready, takes everything
     /// still parked.
     fn wait_for_open(&self) -> GateWake<J> {
-        let Ok(mut state) = self.shared.lock() else {
+        let Ok(mut ready) = self.signal.ready.lock() else {
+            return GateWake::Broken;
+        };
+        let Ok(mut jobs) = self.jobs.lock() else {
             return GateWake::Broken;
         };
         loop {
-            let expired = take_expired(&mut state.jobs);
+            let expired = take_expired(&mut *jobs);
             if !expired.is_empty() {
                 return GateWake::Expired(expired);
             }
-            if state.ready {
-                return GateWake::Ready(std::mem::take(&mut state.jobs));
+            if *ready {
+                return GateWake::Ready(std::mem::take(&mut *jobs));
             }
-            let next = state
-                .jobs
+            let next = jobs
                 .iter()
                 .map(PendingRequest::deadline)
                 .min()
                 .map(|deadline| deadline.saturating_duration_since(Instant::now()));
-            state = match next {
-                Some(wait) => match self.signal.wait_timeout(state, wait) {
-                    Ok((next, _)) => next,
+            // `park` needs the job lock to add work, so release it before
+            // blocking; the readiness lock stays held so no open is missed.
+            drop(jobs);
+            ready = match next {
+                Some(wait) => match self.signal.wake.wait_timeout(ready, wait) {
+                    Ok((ready, _)) => ready,
                     Err(_) => return GateWake::Broken,
                 },
-                // `park` notifies this signal, so a newly parked request wakes
-                // this wait; with nothing parked there is nothing to expire.
-                None => match self.signal.wait(state) {
-                    Ok(next) => next,
+                None => match self.signal.wake.wait(ready) {
+                    Ok(ready) => ready,
                     Err(_) => return GateWake::Broken,
                 },
+            };
+            jobs = match self.jobs.lock() {
+                Ok(jobs) => jobs,
+                Err(_) => return GateWake::Broken,
             };
         }
     }
@@ -2155,20 +2222,49 @@ mod tests {
         assert!(pipeline.refused.is_empty());
     }
 
-    /// A parked request that outlives its deadline is refused, not held until
-    /// restore eventually finishes.
+    /// A parked request is timed out from the deadline it arrived with, not
+    /// from when it was parked, and the waiter must wake for it instead of
+    /// hanging the suite.
     #[test]
-    fn parked_request_expires_while_restore_is_pending() {
+    fn parked_request_expires_at_its_arrival_deadline() {
         let mut pipeline = FakePipeline::new();
-        pipeline.dispatch(FakeJob::after("slow", Duration::from_millis(20)));
-        let wake = pipeline.gate.wait_for_open();
+        let job = FakeJob::after("slow", Duration::from_millis(20));
+        let deadline = job.deadline;
+        pipeline.dispatch(job);
+
+        // The wait runs on another thread so a regression fails the bounded
+        // receive instead of blocking the whole test binary.
+        let gate = pipeline.gate.clone();
+        let (wake_tx, wake_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = wake_tx.send(gate.wait_for_open());
+        });
+        let wake = wake_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the waiter must wake when the arrival deadline passes");
         match wake {
             GateWake::Expired(jobs) => {
                 assert_eq!(jobs.len(), 1);
                 assert_eq!(jobs[0].name, "slow");
+                // Parking did not restart the clock.
+                assert_eq!(jobs[0].deadline, deadline);
             }
-            _ => panic!("expected an expired parked request"),
+            GateWake::Ready(_) | GateWake::Broken => {
+                panic!("expected the parked request to expire")
+            }
         }
+        assert!(pipeline.read.is_empty());
+    }
+
+    /// The deadline is stamped on arrival, so a request that was already past
+    /// it when dispatched is refused instead of being parked or read.
+    #[test]
+    fn deadline_starts_at_arrival_not_dispatch() {
+        let mut pipeline = FakePipeline::new();
+        let job = FakeJob::after("late-on-arrival", Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
+        pipeline.dispatch(job);
+        assert_eq!(pipeline.refused, [("late-on-arrival", Refusal::TimedOut)]);
         assert!(pipeline.read.is_empty());
     }
 
@@ -2180,16 +2276,246 @@ mod tests {
         assert_eq!(pipeline.refused, [("late", Refusal::TimedOut)]);
     }
 
+    /// The acceptance scenario against the process-wide signal: four requests
+    /// parked in the shared restore gate must not delay an already-authorized
+    /// image, and opening that same signal must settle the parked four by the
+    /// authorization that is final at that point.
+    #[test]
+    fn shared_restore_signal_serves_authorized_image_while_four_are_parked() {
+        let _guard = super::TEST_STATE_LOCK.lock().unwrap();
+        super::reset_restore_signal();
+
+        let granted_dir = scratch("shared-signal-granted");
+        let waiting_dir = scratch("shared-signal-waiting");
+        let granted_image = granted_dir.join("granted.png");
+        fs::write(&granted_image, [1u8]).unwrap();
+        let waiting_images: Vec<PathBuf> = (0..4)
+            .map(|index| {
+                let path = waiting_dir.join(format!("waiting-{index}.png"));
+                fs::write(&path, [2u8]).unwrap();
+                path
+            })
+            .collect();
+
+        let access = Arc::new(ImageAccess::default());
+        access.activate_project(&granted_dir.to_string_lossy());
+        let stage = AccessPipeline::spawn(access.clone());
+
+        for path in &waiting_images {
+            stage.admit(path);
+        }
+        stage.admit(&granted_image);
+
+        // Restore is still pending: the four parked requests must not keep the
+        // already-authorized image out of a reader.
+        assert!(!super::restore_signal_ready());
+        match stage.served.recv_timeout(Duration::from_secs(5)) {
+            Ok(path) => assert_eq!(path, granted_image),
+            Err(error) => panic!("authorized image was not served before restore: {error}"),
+        }
+        assert!(!super::restore_signal_ready());
+        assert!(stage.refused.try_recv().is_err());
+
+        // One parked path becomes authorized while restore is still pending.
+        // Opening the real shared signal must settle all four: the newly
+        // granted one is served, the other three are refused.
+        access.allow_file(&waiting_images[2]).unwrap();
+        super::mark_restore_ready();
+        assert!(super::restore_signal_ready());
+
+        match stage.served.recv_timeout(Duration::from_secs(5)) {
+            Ok(path) => assert_eq!(path, waiting_images[2]),
+            Err(error) => panic!("restore-granted image was not served: {error}"),
+        }
+        let mut refused = Vec::new();
+        for _ in 0..3 {
+            refused.push(
+                stage
+                    .refused
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("the shared signal must settle every parked request"),
+            );
+        }
+        assert!(refused
+            .iter()
+            .all(|(_, refusal)| *refusal == Refusal::Unauthorized));
+        assert!(stage.served.try_recv().is_err());
+        let refused_paths: HashSet<PathBuf> = refused.into_iter().map(|(path, _)| path).collect();
+        let expected: HashSet<PathBuf> = waiting_images
+            .iter()
+            .filter(|path| path.as_path() != waiting_images[2].as_path())
+            .cloned()
+            .collect();
+        assert_eq!(refused_paths, expected);
+    }
+
+    /// Revocation while a request waits for restore must never fall through to
+    /// a read: the restore re-check refuses it, and after restore the revoked
+    /// path is still refused instead of being handed to a reader.
+    #[test]
+    fn revoked_grant_is_refused_while_restore_is_pending() {
+        let _guard = super::TEST_STATE_LOCK.lock().unwrap();
+        super::reset_restore_signal();
+
+        let dir = scratch("pending-revocation");
+        let image = dir.join("image.png");
+        fs::write(&image, [1u8]).unwrap();
+        let access = Arc::new(ImageAccess::default());
+        let stage = AccessPipeline::spawn(access.clone());
+
+        stage.admit(&image);
+        // The request must already be parked as unauthorized before the grant
+        // happens; otherwise it could legitimately be served while granted.
+        stage.wait_until_parked(1);
+        // Grant, then revoke, while the request is parked waiting for restore.
+        access.activate_project(&dir.to_string_lossy());
+        assert!(access.allows(&image));
+        access.clear_project();
+        assert!(!access.allows(&image));
+
+        super::mark_restore_ready();
+        match stage.refused.recv_timeout(Duration::from_secs(5)) {
+            Ok((path, refusal)) => {
+                assert_eq!(path, image);
+                assert_eq!(refusal, Refusal::Unauthorized);
+            }
+            Err(error) => panic!("the revoked request was not refused: {error}"),
+        }
+        assert!(stage.served.try_recv().is_err());
+
+        // Once restore is ready the revoked path is still refused and never
+        // handed to a reader.
+        stage.admit(&image);
+        match stage.refused.recv_timeout(Duration::from_secs(5)) {
+            Ok((path, refusal)) => {
+                assert_eq!(path, image);
+                assert_eq!(refusal, Refusal::Unauthorized);
+            }
+            Err(error) => panic!("the revoked request was not refused after restore: {error}"),
+        }
+        assert!(stage.served.try_recv().is_err());
+    }
+
+    /// A grant revoked after dispatch must be refused at the reader, which is
+    /// the last check before `fs::read`, so a stale authorization cannot serve.
+    #[test]
+    fn reader_refuses_a_revoked_grant() {
+        let dir = scratch("reader-revoked");
+        let image = dir.join("image.png");
+        fs::write(&image, [1u8]).unwrap();
+        let access = ImageAccess::default();
+        access.activate_project(&dir.to_string_lossy());
+        assert!(super::reader_allowed_path(&access, &image).is_ok());
+        access.clear_project();
+        assert_eq!(
+            super::reader_allowed_path(&access, &image),
+            Err(Refusal::Unauthorized)
+        );
+    }
+
+    /// A preview pipeline wired to the process-wide restore signal and to a
+    /// real `ImageAccess`, with the reader sink replaced by a channel so the
+    /// test can observe where each request goes.
+    struct AccessPipeline {
+        access: Arc<ImageAccess>,
+        pipeline: Pipeline<AccessJob>,
+        served: mpsc::Receiver<PathBuf>,
+        refused: mpsc::Receiver<(PathBuf, Refusal)>,
+    }
+
+    impl AccessPipeline {
+        fn spawn(access: Arc<ImageAccess>) -> Self {
+            let (served_tx, served) = mpsc::channel::<PathBuf>();
+            let (refused_tx, refused) = mpsc::channel::<(PathBuf, Refusal)>();
+            let pipeline = Pipeline::spawn(
+                8,
+                8,
+                READ_WORKERS,
+                RestoreGate::on_signal(super::restore_signal(), 8),
+                PipelineHooks {
+                    authorized: Arc::new(|job: &AccessJob| {
+                        job.access.allowed_path(&job.path).is_some()
+                    }),
+                    refuse: {
+                        let refused_tx = refused_tx.clone();
+                        Arc::new(move |job: AccessJob, refusal: Refusal| {
+                            let _ = refused_tx.send((job.path, refusal));
+                        })
+                    },
+                    serve: {
+                        let served_tx = served_tx.clone();
+                        Arc::new(move |job: AccessJob| {
+                            let _ = served_tx.send(job.path);
+                        })
+                    },
+                },
+            );
+            Self {
+                access,
+                pipeline,
+                served,
+                refused,
+            }
+        }
+
+        fn admit(&self, path: &Path) {
+            let job = AccessJob {
+                access: self.access.clone(),
+                path: path.to_path_buf(),
+                deadline: Instant::now() + Duration::from_secs(120),
+            };
+            assert!(
+                self.pipeline.admit(job).is_ok(),
+                "the test inbox must accept the request"
+            );
+        }
+
+        /// Wait until the dispatcher has parked the request. Without this, the
+        /// dispatcher could adjudicate a request after a later allowlist change
+        /// and turn a revoked path into a served one.
+        fn wait_until_parked(&self, expected: usize) {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while self.pipeline.gate.pending() < expected {
+                assert!(
+                    Instant::now() < deadline,
+                    "the request was not parked before the allowlist changed"
+                );
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+
+    /// A request stand-in that authorizes against a real `ImageAccess`, so the
+    /// shared-signal tests exercise the same allowlist code as production.
+    struct AccessJob {
+        access: Arc<ImageAccess>,
+        path: PathBuf,
+        deadline: Instant,
+    }
+
+    impl PendingRequest for AccessJob {
+        fn deadline(&self) -> Instant {
+            self.deadline
+        }
+    }
+
     /// The bounded reader queue reports a request back instead of blocking the
     /// dispatcher, which is what keeps later authorized requests moving.
     #[test]
     fn full_reader_queue_hands_the_request_back() {
-        let (read_queue, _receiver) = mpsc::sync_channel::<FakeJob>(1);
+        let (read_queue, receiver) = mpsc::sync_channel::<FakeJob>(1);
         assert!(try_handoff(&read_queue, FakeJob::live("first")).is_ok());
         match try_handoff(&read_queue, FakeJob::live("second")) {
             Err((job, Refusal::Busy)) => assert_eq!(job.name, "second"),
             _ => panic!("a full reader queue must hand the request back"),
         }
+
+        // Draining one request frees the buffer again: saturation is a refusal
+        // for the moment, not a permanently stuck queue.
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the buffered request must still be in the queue");
+        assert!(try_handoff(&read_queue, FakeJob::live("third")).is_ok());
     }
 
     /// Admission is non-blocking as well: a full inbox returns the request so
@@ -2199,7 +2525,7 @@ mod tests {
         let (sender, receiver) = mpsc::sync_channel::<FakeJob>(1);
         let pipeline = Pipeline {
             inbox: sender,
-            gate: Arc::new(RestoreGate::new()),
+            gate: Arc::new(RestoreGate::with_limit(PENDING_LIMIT)),
         };
         assert!(pipeline.admit(FakeJob::live("first")).is_ok());
         match pipeline.admit(FakeJob::live("second")) {
@@ -2310,7 +2636,7 @@ mod tests {
         allowed: Vec<&'static str>,
         read: Vec<&'static str>,
         refused: Vec<(&'static str, Refusal)>,
-        gate: RestoreGate<FakeJob>,
+        gate: Arc<RestoreGate<FakeJob>>,
     }
 
     impl FakePipeline {
@@ -2323,7 +2649,7 @@ mod tests {
                 allowed: Vec::new(),
                 read: Vec::new(),
                 refused: Vec::new(),
-                gate: RestoreGate::with_limit(pending_limit),
+                gate: Arc::new(RestoreGate::with_limit(pending_limit)),
             }
         }
 
@@ -2341,7 +2667,14 @@ mod tests {
                 Ok(())
             };
             let mut refuse = |job: FakeJob, refusal: Refusal| refused.push((job.name, refusal));
-            route_request(job, &mut authorized, &mut expired, gate, &mut handoff, &mut refuse);
+            route_request(
+                job,
+                &mut authorized,
+                &mut expired,
+                &**gate,
+                &mut handoff,
+                &mut refuse,
+            );
         }
 
         fn settle(&mut self) {
