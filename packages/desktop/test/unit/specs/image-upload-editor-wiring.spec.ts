@@ -80,4 +80,15 @@ describe('image upload editor wiring', () => {
     expect(uploadSource).not.toContain('setContent')
     expect(uploadSource).toContain('settleImageUploadTask')
   })
+
+  it('snapshots the uploader before the first await for both upload branches', () => {
+    const editor = read('components/editorWithTabs/editor.vue')
+
+    expect(editor).toContain('const uploadPreferences = uploadPreferencesSnapshot(')
+    // The targeted branch stores the snapshot on the image task...
+    expect(editor).toContain('preferences: uploadPreferences')
+    // ...and the non-targeted branch must not read the live store after the
+    // awaits that precede it.
+    expect(editor).not.toMatch(/image,\s*preferencesStore\.\$state/)
+  })
 })

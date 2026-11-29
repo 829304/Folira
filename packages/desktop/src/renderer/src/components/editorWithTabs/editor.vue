@@ -1242,6 +1242,12 @@ const imageAction = async (
   const originTabId = originFile.id
   const originEditor = editor.value
   const { filename, pathname: currentPathname } = originFile
+  // Capture the uploader settings before the first await: this upload belongs
+  // to the uploader selected when the image was inserted, even if another
+  // window switches to PicGo-Core while the request is in flight.
+  const uploadPreferences = uploadPreferencesSnapshot(
+    preferencesStore.$state as unknown as UploadImagePreferences
+  )
   if (typeof image === 'string' && window.path.isAbsolute(image)) await allowImageFile(image)
   if (currentFile.value?.id !== originTabId || editor.value !== originEditor) {
     return typeof image === 'string' ? image : ''
@@ -1298,9 +1304,7 @@ const imageAction = async (
           docPathname: currentPathname,
           projectRoot,
           fallbackFolder: uploadFallbackFolder,
-          preferences: uploadPreferencesSnapshot(
-            preferencesStore.$state as unknown as UploadImagePreferences
-          )
+          preferences: uploadPreferences
         })
         break
       }
@@ -1309,7 +1313,7 @@ const imageAction = async (
         destImagePath = (await uploadImage(
           currentPathname,
           image,
-          preferencesStore.$state as unknown as UploadImagePreferences
+          uploadPreferences
         )) as string
       } catch (err) {
         notice.notify({

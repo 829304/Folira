@@ -164,6 +164,16 @@ declare global {
     picgoStatus(): Promise<{ running: boolean; port: number }>
     /** Uploads a generated test image and resolves to its URL. */
     picgoTestUpload(): Promise<string>
+    /** Opens the native picker for the PicGo-Core executable; null when cancelled. */
+    pickPicgoCorePath(): Promise<string | null>
+    /** Probes a chosen PicGo-Core executable; a non-ready status is a result, not a throw. */
+    picgoCoreProbe(path: string): Promise<{
+      status: 'ready' | 'pathInvalid' | 'runtimeMissing' | 'unsupportedVersion'
+      version?: string
+      detail?: string
+    }>
+    /** Uploads a generated test image through PicGo-Core and resolves to its URL. */
+    picgoCoreTestUpload(corePath: string): Promise<string>
   }
 
   interface FontsAPI {

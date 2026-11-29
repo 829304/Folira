@@ -571,7 +571,8 @@
         "scriptConfigSaved": "스크립트 구성 저장됨",
         "services": {
           "picgo": "PicGo",
-          "cliScript": "CLI 스크립트"
+          "cliScript": "CLI 스크립트",
+          "picgoCore": "PicGo-Core"
         },
         "pleaseInstall": "설치하세요",
         "scriptPath": "스크립트 경로",
@@ -591,6 +592,28 @@
           "checking": "Checking PicGo's local server…",
           "refresh": "Check again",
           "testUpload": "Test upload"
+        },
+        "picgoCore": {
+          "title": "PicGo-Core 명령줄",
+          "description": "PicGo-Core CLI로 업로드합니다. 선택한 실행 파일을 실행하고 PicGo-Core에 설정된 이미지 호스트를 사용합니다.",
+          "pathLabel": "실행 파일 경로",
+          "pathPlaceholder": "picgo 실행 파일 경로",
+          "choose": "선택…",
+          "detect": "감지",
+          "detecting": "감지 중…",
+          "stateUnconfigured": "PicGo-Core 실행 파일이 설정되지 않았습니다",
+          "stateNotChecked": "경로가 설정되었습니다. 감지를 실행해 확인하세요",
+          "statePathInvalid": "이 경로는 사용할 수 있는 PicGo-Core 실행 파일이 아닙니다",
+          "stateRuntimeMissing": "Node.js를 찾을 수 없어 PicGo-Core를 실행할 수 없습니다",
+          "stateUnsupportedVersion": "이 PicGo-Core 버전은 지원되지 않습니다",
+          "stateReady": "PicGo-Core가 준비되었습니다",
+          "version": "버전: {version}",
+          "executableFilter": "PicGo-Core 실행 파일",
+          "configGuideTitle": "이미지 호스트 설정",
+          "configGuide": "터미널에서 picgo set uploader를 실행하거나 ~/.picgo/config.json을 편집해 이미지 호스트를 설정하세요. S3, R2, MinIO는 PicGo 업로더 플러그인으로 지원됩니다.",
+          "configGuideHint": "이 패널은 실행 파일만 선택합니다. 업로드는 PicGo-Core에 이미 설정된 호스트와 플러그인을 사용합니다.",
+          "stateNeedsSelection": "이 세션에서 PicGo-Core를 다시 선택해야 합니다",
+          "needsSelectionHint": "저장된 경로는 참고용으로만 표시됩니다. 감지하거나 사용하려면 PicGo-Core 실행 파일을 다시 선택하세요."
         }
       },
       "defaultBehavior": "이미지를 Folira에 붙여넣거나 드래그한 후의 기본 동작"
@@ -938,7 +961,7 @@
       "retryFailed": "Retry failed",
       "targetGone": "The document this image belongs to is no longer open",
       "localFallbackFailed": "Could not save the image beside the document",
-      "unsupported": "This image uploader is not available in this build. Configure PicGo instead.",
+      "unsupported": "이 이미지 업로더는 이 빌드에서 사용할 수 없습니다. PicGo 또는 PicGo-Core를 설정하세요.",
       "timeout": "PicGo did not answer in time",
       "notRunning": "PicGo is not running",
       "rejected": "PicGo refused the upload",
@@ -948,7 +971,15 @@
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",
       "unsupportedSource": "This image source is not supported",
-      "writeFailed": "Could not write the image file"
+      "writeFailed": "Could not write the image file",
+      "coreNotConfigured": "PicGo-Core가 설정되지 않았습니다",
+      "coreNotExecutable": "PicGo-Core 경로를 실행할 수 없습니다",
+      "coreSpawnFailed": "PicGo-Core를 시작하지 못했습니다",
+      "coreTimeout": "PicGo-Core가 제시간에 응답하지 않았습니다",
+      "coreExit": "PicGo-Core가 오류로 종료되었습니다",
+      "coreNoUrl": "PicGo-Core가 이미지 URL을 반환하지 않았습니다",
+      "coreConfig": "PicGo-Core에 이미지 호스트가 설정되지 않았습니다",
+      "coreNotReady": "확인된 PicGo-Core 경로가 변경되었습니다. 다시 감지하세요"
     }
   },
   "store": {

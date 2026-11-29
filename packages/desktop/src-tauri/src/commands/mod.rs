@@ -7,6 +7,8 @@ pub mod image_access;
 pub mod markdown;
 pub mod paths;
 pub mod picgo;
+pub mod picgo_core;
+pub mod picgo_shared;
 pub mod project;
 pub mod search;
 pub mod watcher;

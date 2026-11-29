@@ -1,0 +1,1962 @@
+// PicGo-Core transport — run the npm `picgo` CLI for one upload.
+//
+// The HTTP transport in `picgo.rs` needs the PicGo desktop app running. The
+// same project also publishes PicGo-Core, a CLI an editor user can configure
+// without the GUI: each upload is one short-lived child process
+//
+//     picgo upload <absolute image path> --format json
+//
+// 3.x is the floor. It is the first release whose `upload` command can emit a
+// machine-readable JSON array (older versions print loosely structured lines),
+// and its Node.js requirement (20.19+) is what the ESM loader this CLI relies
+// on needs. A 3.x `--version` plus an `upload --help` that names `--format`
+// identify the executable before it is ever asked to upload anything.
+//
+// The process is started without a shell. Windows `.cmd`/`.bat` shims cannot
+// be executed directly, so they go through `cmd.exe /d /s /c` with every
+// argument quoted for cmd's parser; `.exe` files and Unix scripts are started
+// directly. Probes and uploads are time-boxed, and a timeout kills the whole
+// process tree (via the absolute `%SystemRoot%\System32\taskkill.exe`, never a
+// PATH lookup) so no node process is left behind.
+//
+// Nothing here executes a renderer-chosen path: the only Core file that can be
+// probed is the one returned by `pick_picgo_core_path`, and an upload additionally
+// has to match the path and content hash captured by a ready probe.
+//
+// Renderer-facing failure codes from this module: coreNotConfigured,
+// coreNotReady, coreNotExecutable, coreSpawnFailed, coreTimeout, coreExit,
+// coreNoUrl, coreConfig. Shared source failures keep the codes from
+// `picgo_shared.rs` (unsupportedSource, writeFailed, invalidUrl, …).
+
+use super::picgo_shared::{
+    authorized_upload_source, excerpt, test_png_request, validate_url, PicgoUploadError,
+    PicgoUploadRequest,
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::ffi::OsStr;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+use tauri_plugin_dialog::DialogExt;
+
+/// `--version`/`upload --help` must answer quickly; they are the settings
+/// panel's "is this thing usable" check.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// An upload leaves the machine, so this is the image host's timer, not the
+/// local process startup's.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// JSON output is a 3.0.0 feature.
+const MINIMUM_VERSION: (u64, u64, u64) = (3, 0, 0);
+
+/// Enough for a JSON/error transcript; a plugin that prints more than this is
+/// talking to nobody, and the cap keeps a runaway process from filling memory.
+const OUTPUT_CAP: usize = 1024 * 1024;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(15);
+
+/// How long the pipes are drained after the child has exited.
+///
+/// A plugin or grandchild can inherit the child's stdout/stderr and keep the
+/// pipe open after the CLI itself exits; waiting for EOF there would stall an
+/// upload that already finished. Output read so far is kept when this expires.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Without this a GUI build flashes a console window for every probe/upload
+/// (and for the `taskkill` used on timeout).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Result of the settings-panel probe.
+///
+/// `version` is set whenever the executable reported a parseable version; it
+/// is present for `unsupportedVersion` so the panel can say "3.2.0 is too
+/// old". `detail` is only set for a non-ready status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PicgoCoreProbeStatus {
+    Ready,
+    PathInvalid,
+    RuntimeMissing,
+    UnsupportedVersion,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicgoCoreProbe {
+    pub status: PicgoCoreProbeStatus,
+    // Omitted rather than `null`: the bridge types both as optional strings.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// How the Core program can be launched on this platform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CoreKind {
+    /// A native executable (Windows `.exe`, Unix node script with a shebang).
+    Executable,
+    /// An npm-generated Windows shim that cmd.exe has to interpret. Never
+    /// constructed on Unix, where npm installs a shebang script instead.
+    #[allow(dead_code)]
+    BatchScript,
+}
+
+/// Why a Core process could not even be started.
+#[derive(Debug)]
+enum CoreLaunchError {
+    /// The program or its interpreter does not exist (spawn ENOENT).
+    Missing(String),
+    /// The file exists but this process may not execute it (EACCES/EPERM), or
+    /// it is not a Core launcher this module can run safely.
+    NotExecutable(String),
+    /// A path token that cannot be passed through cmd.exe quoting.
+    Unsafe(String),
+    /// Any other spawn failure.
+    Failed(String),
+}
+
+impl CoreLaunchError {
+    fn detail(&self) -> String {
+        match self {
+            Self::Missing(detail)
+            | Self::NotExecutable(detail)
+            | Self::Unsafe(detail)
+            | Self::Failed(detail) => detail.clone(),
+        }
+    }
+
+    fn into_upload_error(self) -> PicgoUploadError {
+        match self {
+            Self::Missing(detail) | Self::Failed(detail) => {
+                PicgoUploadError::new("coreSpawnFailed", detail)
+            }
+            Self::NotExecutable(detail) | Self::Unsafe(detail) => {
+                PicgoUploadError::new("coreNotExecutable", detail)
+            }
+        }
+    }
+}
+
+/// One finished (or timed out) child process.
+#[derive(Debug)]
+struct CoreRun {
+    timed_out: bool,
+    success: bool,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    /// Set when a timeout could not kill the whole process tree.
+    kill_warning: Option<String>,
+    /// A pipe was still open [`DRAIN_TIMEOUT`] after the child exited, so the
+    /// captured output may be incomplete.
+    output_stalled: bool,
+}
+
+impl CoreRun {
+    fn code_text(&self) -> String {
+        self.code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "a signal".to_string())
+    }
+
+    fn transcript(&self) -> String {
+        let mut text = format!("{}\n{}", self.stdout, self.stderr);
+        if self.timed_out {
+            text.push_str("\n(timed out)");
+        }
+        if let Some(warning) = &self.kill_warning {
+            text.push_str(&format!("\n(process tree kill failed: {warning})"));
+        }
+        if self.output_stalled {
+            text.push_str("\n(output pipe stayed open after the child exited)");
+        }
+        text
+    }
+}
+
+/// The one PicGo-Core path the native picker selected.
+///
+/// `picgo_core_probe` executes its argument (`--version`, `upload --help`), so
+/// it must only ever run a file the user chose in the OS file dialog. The
+/// renderer cannot supply an arbitrary executable: it gets this path back from
+/// `pick_picgo_core_path` and can only probe that exact file.
+#[derive(Default)]
+struct SelectedCores {
+    path: Mutex<Option<PathBuf>>,
+}
+
+impl SelectedCores {
+    fn select(&self, path: &Path) -> Option<PathBuf> {
+        let canonical = std::fs::canonicalize(path).ok()?;
+        if let Ok(mut slot) = self.path.lock() {
+            *slot = Some(canonical.clone());
+        }
+        Some(canonical)
+    }
+
+    fn selected(&self) -> Option<PathBuf> {
+        self.path.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Canonicalize `raw` and accept it only if it is the picked file.
+    fn matches(&self, raw: &str) -> Option<PathBuf> {
+        let canonical = std::fs::canonicalize(raw.trim()).ok()?;
+        (self.selected().as_deref() == Some(canonical.as_path())).then_some(canonical)
+    }
+}
+
+fn selected_cores() -> &'static SelectedCores {
+    static SELECTED: OnceLock<SelectedCores> = OnceLock::new();
+    SELECTED.get_or_init(SelectedCores::default)
+}
+
+/// Record the path returned by the native picker and drop any earlier ready
+/// state: a different file (or the same file re-picked) must be probed again.
+fn accept_picked_path(
+    selected: &SelectedCores,
+    ready: &ReadyCores,
+    path: &Path,
+) -> Option<PathBuf> {
+    let canonical = selected.select(path)?;
+    ready.clear();
+    Some(canonical)
+}
+
+/// The path whose probe last came back `ready`, plus the content fingerprint
+/// captured during that probe. An upload re-checks the fingerprint so a file
+/// swapped behind the same path is refused instead of executed.
+struct ReadyCore {
+    path: PathBuf,
+    fingerprint: u64,
+}
+
+/// The verified Core file, remembered for the next upload.
+#[derive(Default)]
+struct ReadyCores {
+    record: Mutex<Option<ReadyCore>>,
+}
+
+impl ReadyCores {
+    fn remember(&self, path: &Path, fingerprint: u64) {
+        if let Ok(mut slot) = self.record.lock() {
+            *slot = Some(ReadyCore {
+                path: path.to_path_buf(),
+                fingerprint,
+            });
+        }
+    }
+
+    fn clear(&self) {
+        if let Ok(mut slot) = self.record.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Resolve the path the renderer supplied, insisting it is still the exact
+    /// file the probe verified.
+    fn require(&self, raw: &str) -> Result<PathBuf, PicgoUploadError> {
+        let path = raw.trim();
+        if path.is_empty() {
+            return Err(PicgoUploadError::new(
+                "coreNotConfigured",
+                "the PicGo-Core path is empty; choose and probe it in the settings first",
+            ));
+        }
+        let canonical = std::fs::canonicalize(path).map_err(|error| {
+            PicgoUploadError::new(
+                "coreNotConfigured",
+                format!("the PicGo-Core path cannot be opened: {error}"),
+            )
+        })?;
+        let Some((ready_path, ready_fingerprint)) = self.record.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .map(|record| (record.path.clone(), record.fingerprint))
+        }) else {
+            return Err(PicgoUploadError::new(
+                "coreNotConfigured",
+                "PicGo-Core has not been verified yet; probe it in the settings first",
+            ));
+        };
+        if ready_path != canonical {
+            return Err(PicgoUploadError::new(
+                "coreNotReady",
+                format!(
+                    "a different PicGo-Core path was verified; probe {} again",
+                    canonical.display()
+                ),
+            ));
+        }
+        let fingerprint = content_fingerprint(&canonical).map_err(|error| {
+            PicgoUploadError::new(
+                "coreNotReady",
+                format!("cannot re-read the verified PicGo-Core file: {error}"),
+            )
+        })?;
+        if fingerprint != ready_fingerprint {
+            return Err(PicgoUploadError::new(
+                "coreNotReady",
+                "the PicGo-Core file changed after it was probed; probe it again",
+            ));
+        }
+        Ok(canonical)
+    }
+}
+
+fn ready_cores() -> &'static ReadyCores {
+    static READY: OnceLock<ReadyCores> = OnceLock::new();
+    READY.get_or_init(ReadyCores::default)
+}
+
+/// FNV-1a over the executable's bytes.
+///
+/// Change detection for the probe→upload window, not a security hash: the file
+/// is the user's own tool, and the point is to notice a replacement between the
+/// two commands (a slow local tamper or a half-finished install).
+fn content_fingerprint(path: &Path) -> std::io::Result<u64> {
+    let mut file = std::fs::File::open(path)?;
+    let mut fingerprint: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        for byte in &buffer[..read] {
+            fingerprint ^= u64::from(*byte);
+            fingerprint = fingerprint.wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    Ok(fingerprint)
+}
+
+/// Let the user choose the PicGo-Core launcher in the native file dialog.
+///
+/// This is the only way a Core path enters the process: the returned path is
+/// recorded as the selected one, and `picgo_core_probe` refuses everything else.
+/// Returns `None` when the dialog is cancelled.
+#[tauri::command]
+pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<String> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    let builder = app.dialog().file();
+    #[cfg(windows)]
+    let builder = builder.add_filter("PicGo-Core", &["exe", "cmd", "bat"]);
+    builder.pick_file(move |chosen| {
+        let _ = sender.blocking_send(chosen);
+    });
+    let chosen = receiver.recv().await.flatten()?;
+    let path = chosen.into_path().ok()?;
+    let canonical = accept_picked_path(selected_cores(), ready_cores(), &path)?;
+    // Hand back the ordinary spelling; the canonical path stays the identity.
+    Some(launch_path(&canonical).to_string_lossy().into_owned())
+}
+
+/// Probe a user-selected PicGo-Core path.
+///
+/// This executes the path (`--version`, then `upload --help`), so it is also
+/// what arms the upload gate: only a ready result lets `picgo_core_upload`
+/// run this same executable.
+#[tauri::command]
+pub async fn picgo_core_probe(path: String) -> PicgoCoreProbe {
+    let selected = selected_cores();
+    let ready = ready_cores();
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_core_with_timeout(&path, selected, ready, PROBE_TIMEOUT)
+    })
+    .await
+    .unwrap_or_else(|_| {
+        probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            None,
+            "the PicGo-Core probe stopped unexpectedly",
+        )
+    })
+}
+
+/// Upload one image through PicGo-Core.
+#[tauri::command]
+pub async fn picgo_core_upload(
+    app: tauri::AppHandle,
+    request: PicgoUploadRequest,
+    core_path: String,
+) -> Result<String, PicgoUploadError> {
+    // The gate runs before any temp file is created: an unverified executable
+    // must not get as far as being handed an image path.
+    let core = ready_cores().require(&core_path)?;
+    let source = authorized_upload_source(&app, &request)?;
+    // Blocking child-process management is kept off the async worker. The
+    // source — and any decoded temp file — lives inside the closure until the
+    // child has finished reading it.
+    tauri::async_runtime::spawn_blocking(move || {
+        run_upload_process(&core, &source.path, UPLOAD_TIMEOUT)
+    })
+    .await
+    .map_err(|_| {
+        PicgoUploadError::new(
+            "coreSpawnFailed",
+            "the PicGo-Core upload task stopped unexpectedly",
+        )
+    })?
+}
+
+/// Upload the embedded 1x1 PNG through the real Core path, for the settings
+/// panel's "test upload" button. Success creates a real object on the host.
+#[tauri::command]
+pub async fn picgo_core_test_upload(
+    app: tauri::AppHandle,
+    core_path: String,
+) -> Result<String, PicgoUploadError> {
+    picgo_core_upload(app, test_png_request(), core_path).await
+}
+
+/// Run one upload and turn its output into the uploaded URL.
+fn run_upload_process(
+    core: &Path,
+    image_path: &str,
+    timeout: Duration,
+) -> Result<String, PicgoUploadError> {
+    let kind =
+        core_kind(core).map_err(|detail| PicgoUploadError::new("coreNotExecutable", detail))?;
+    // cmd.exe expands `%NAME%` and (with delayed expansion) `!NAME!` in batch
+    // arguments; neither can be escaped on the command line. Refuse the image
+    // path up front with a source error instead of letting cmd mangle it.
+    if kind == CoreKind::BatchScript {
+        if let Some(character) = image_path.chars().find(|ch| matches!(ch, '%' | '!')) {
+            return Err(PicgoUploadError::new(
+                "rejected",
+                format!(
+                    "the image path contains `{character}`, which cmd.exe would expand; rename the file before uploading: {}",
+                    excerpt(image_path)
+                ),
+            ));
+        }
+    }
+    // The authorized path is canonical (and on Windows therefore an extended
+    // `\\?\` path). External programs, especially cmd.exe, do not accept that
+    // spelling, so the CLI gets the ordinary display path.
+    let image = launch_path(Path::new(image_path));
+    let image = image.to_string_lossy();
+    let args = ["upload", image.as_ref(), "--format", "json"];
+    let run = run_core(core, kind, &args, timeout).map_err(CoreLaunchError::into_upload_error)?;
+    classify_upload(run, timeout)
+}
+
+/// The ordinary spelling of a path, for handing to another program.
+///
+/// `std::fs::canonicalize` returns `\\?\E:\…` (and `\\?\UNC\…`) on Windows;
+/// cmd.exe and Node.js parse that as a malformed path rather than a
+/// long-path-capable one. Only the launcher spelling is rewritten — the
+/// canonical path remains the authorized identity.
+fn launch_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+        path.to_path_buf()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_path_buf()
+    }
+}
+
+/// Turn the CLI's process result into the uploaded URL or a renderer-facing
+/// failure. Kept free of process code so the whole matrix is unit-testable.
+fn classify_upload(run: CoreRun, timeout: Duration) -> Result<String, PicgoUploadError> {
+    if run.timed_out {
+        let mut detail = format!(
+            "PicGo-Core did not finish within {} seconds",
+            timeout.as_secs()
+        );
+        if let Some(warning) = &run.kill_warning {
+            detail.push_str(&format!(
+                "; the process tree could not be killed: {warning}"
+            ));
+        }
+        return Err(PicgoUploadError::new("coreTimeout", detail));
+    }
+
+    let stdout = strip_ansi(&run.stdout);
+    let stderr = strip_ansi(&run.stderr);
+
+    if !run.success {
+        return Err(PicgoUploadError::new(
+            "coreExit",
+            format!(
+                "PicGo-Core exited with {}: {}",
+                run.code_text(),
+                excerpt(run.transcript().trim())
+            ),
+        ));
+    }
+
+    // A successful upload is a JSON array; the last one printed wins because
+    // the CLI may log progress/INFO lines before it.
+    if let Some(items) = last_json_array(&stdout) {
+        if let Some(url) = items
+            .as_array()
+            .and_then(|items| items.first())
+            .and_then(|item| item.get("imgUrl"))
+            .and_then(Value::as_str)
+        {
+            return validate_url(url);
+        }
+    }
+
+    let combined = format!("{stdout}\n{stderr}");
+    if let Some(message) = picgo_error_message(&combined) {
+        return Err(PicgoUploadError::new("coreConfig", message));
+    }
+    Err(PicgoUploadError::new(
+        "coreNoUrl",
+        format!(
+            "PicGo-Core printed no image URL: {}",
+            excerpt(combined.trim())
+        ),
+    ))
+}
+
+/// Probe an executable and update `ready` with the outcome.
+///
+/// The status order matters: a path that does not exist/execute is reported
+/// before version checks, and the identity check (`upload --help`) runs only
+/// once the version says this could be 3.x.
+fn probe_core_with_timeout(
+    raw: &str,
+    selected: &SelectedCores,
+    ready: &ReadyCores,
+    timeout: Duration,
+) -> PicgoCoreProbe {
+    // The probe executes its argument. Only a file the user picked in the OS
+    // dialog may be executed; a renderer-supplied path can never reach here.
+    let Some(canonical) = selected.matches(raw) else {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            None,
+            "select the PicGo-Core path via the native picker first",
+        );
+    };
+
+    if !canonical.is_file() {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            None,
+            format!("not a file: {}", canonical.display()),
+        );
+    }
+    let kind = match core_kind(&canonical) {
+        Ok(kind) => kind,
+        Err(detail) => {
+            return probe_failure(ready, PicgoCoreProbeStatus::PathInvalid, None, detail)
+        }
+    };
+
+    let version_run = match run_core(&canonical, kind, &["--version"], timeout) {
+        Ok(run) => run,
+        Err(error) => return probe_launch_failure(ready, error),
+    };
+    if version_run.timed_out {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::RuntimeMissing,
+            None,
+            format!(
+                "PicGo-Core did not answer --version within {} seconds",
+                timeout.as_secs_f32()
+            ),
+        );
+    }
+    if !version_run.success {
+        let transcript = strip_ansi(&format!("{}\n{}", version_run.stdout, version_run.stderr));
+        if version_run.code == Some(9009) || looks_like_missing_runtime(&transcript) {
+            return probe_failure(
+                ready,
+                PicgoCoreProbeStatus::RuntimeMissing,
+                None,
+                missing_runtime_detail(&transcript),
+            );
+        }
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            None,
+            format!(
+                "--version failed (exit {}): {}",
+                version_run.code_text(),
+                excerpt(transcript.trim())
+            ),
+        );
+    }
+
+    let stdout = strip_ansi(&version_run.stdout);
+    let version_source = if stdout.trim().is_empty() {
+        strip_ansi(&version_run.stderr)
+    } else {
+        stdout
+    };
+    let Some((version, display)) = find_version(&version_source) else {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            None,
+            format!(
+                "not PicGo-Core: --version did not report a version: {}",
+                excerpt(version_source.trim())
+            ),
+        );
+    };
+    if version < MINIMUM_VERSION {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::UnsupportedVersion,
+            Some(display.clone()),
+            format!("PicGo-Core {display} is too old; 3.0.0 or newer is required"),
+        );
+    }
+
+    // Version strings are not enough to identify the program: `node --version`
+    // also reports a number that can look modern. Its upload help is the one
+    // document only PicGo-Core's CLI prints.
+    let help_run = match run_core(&canonical, kind, &["upload", "--help"], timeout) {
+        Ok(run) => run,
+        Err(error) => return probe_launch_failure(ready, error),
+    };
+    if help_run.timed_out {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::RuntimeMissing,
+            Some(display),
+            format!(
+                "PicGo-Core did not answer upload --help within {} seconds",
+                timeout.as_secs_f32()
+            ),
+        );
+    }
+    if !help_run.success {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            Some(display),
+            format!("upload --help failed (exit {})", help_run.code_text()),
+        );
+    }
+    let help =
+        strip_ansi(&format!("{}\n{}", help_run.stdout, help_run.stderr)).to_ascii_lowercase();
+    if !(help.contains("picgo") && help.contains("--format") && help.contains("json")) {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            Some(display),
+            "not PicGo-Core: upload --help has no --format json output",
+        );
+    }
+
+    // Capture the file's bytes now, so an upload can notice a replacement
+    // between this probe and the moment it would execute it.
+    let fingerprint = match content_fingerprint(&canonical) {
+        Ok(fingerprint) => fingerprint,
+        Err(error) => {
+            return probe_failure(
+                ready,
+                PicgoCoreProbeStatus::PathInvalid,
+                Some(display),
+                format!("cannot read the PicGo-Core file: {error}"),
+            );
+        }
+    };
+    ready.remember(&canonical, fingerprint);
+    PicgoCoreProbe {
+        status: PicgoCoreProbeStatus::Ready,
+        version: Some(display),
+        detail: None,
+    }
+}
+
+fn probe_failure(
+    ready: &ReadyCores,
+    status: PicgoCoreProbeStatus,
+    version: Option<String>,
+    detail: impl Into<String>,
+) -> PicgoCoreProbe {
+    // A failed probe invalidates the previously verified path: the settings
+    // panel no longer shows a ready state, so uploads must stop being allowed.
+    ready.clear();
+    PicgoCoreProbe {
+        status,
+        version,
+        detail: Some(detail.into()),
+    }
+}
+
+fn probe_launch_failure(ready: &ReadyCores, error: CoreLaunchError) -> PicgoCoreProbe {
+    let status = match &error {
+        CoreLaunchError::Missing(_) => PicgoCoreProbeStatus::RuntimeMissing,
+        _ => PicgoCoreProbeStatus::PathInvalid,
+    };
+    probe_failure(ready, status, None, error.detail())
+}
+
+/// Whether this path can be launched, and how.
+#[cfg(windows)]
+fn core_kind(path: &Path) -> Result<CoreKind, String> {
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(|extension| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "exe" => Ok(CoreKind::Executable),
+        "cmd" | "bat" => Ok(CoreKind::BatchScript),
+        _ => Err(format!(
+            "not a Windows executable or npm shim (.exe/.cmd/.bat): {}",
+            path.display()
+        )),
+    }
+}
+
+#[cfg(unix)]
+fn core_kind(path: &Path) -> Result<CoreKind, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| format!("cannot read the PicGo-Core file: {error}"))?;
+    if metadata.permissions().mode() & 0o111 == 0 {
+        return Err(format!("not executable: {}", path.display()));
+    }
+    Ok(CoreKind::Executable)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn core_kind(_path: &Path) -> Result<CoreKind, String> {
+    Ok(CoreKind::Executable)
+}
+
+/// The command line for one Core invocation. `Err` means the path contains
+/// characters that cannot be passed through this platform's launcher safely.
+fn core_command(core: &Path, kind: CoreKind, args: &[&str]) -> Result<Command, CoreLaunchError> {
+    let core = launch_path(core);
+    #[cfg(windows)]
+    {
+        match kind {
+            CoreKind::Executable => {
+                let mut command = Command::new(&core);
+                command.args(args);
+                Ok(command)
+            }
+            CoreKind::BatchScript => {
+                use std::os::windows::process::CommandExt as _;
+                let line = batch_command_line(&core, args)?;
+                let mut command = Command::new("cmd.exe");
+                // `/d` skips AutoRun, `/s` makes the outer quote pair the only
+                // interpretation of the command, `/c` runs it and exits.
+                command.arg("/d").arg("/s").arg("/c").raw_arg(line);
+                Ok(command)
+            }
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = kind;
+        let mut command = Command::new(&core);
+        command.args(args);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            // Own process group so a timeout can kill the CLI and anything a
+            // plugin started underneath it.
+            command.process_group(0);
+        }
+        Ok(command)
+    }
+}
+
+/// Build the single raw command line that follows `cmd.exe /d /s /c`.
+///
+/// Every token is wrapped in double quotes (valid Windows paths cannot contain
+/// a quote or a control character). The whole list is then wrapped once more,
+/// because with `/s` cmd strips exactly one outer quote pair before parsing:
+///
+///     cmd.exe /d /s /c ""C:\...\picgo.cmd" "upload" "C:\图片 目录\a.png" ..."
+#[cfg(windows)]
+fn batch_command_line(core: &Path, args: &[&str]) -> Result<String, CoreLaunchError> {
+    let program = core.to_str().ok_or_else(|| {
+        CoreLaunchError::Unsafe(
+            "the PicGo-Core path is not representable on the command line".into(),
+        )
+    })?;
+    let mut tokens = Vec::with_capacity(args.len() + 1);
+    tokens.push(quote_cmd_argument(program)?);
+    for argument in args {
+        tokens.push(quote_cmd_argument(argument)?);
+    }
+    Ok(format!("\"{}\"", tokens.join(" ")))
+}
+
+#[cfg(windows)]
+fn quote_cmd_argument(argument: &str) -> Result<String, CoreLaunchError> {
+    // `%`/`!` are cmd.exe substitutions that cannot be escaped on a command
+    // line; quotes and newlines are impossible in a Windows path and would
+    // otherwise terminate the quoting. All of these are refused rather than
+    // half-escaped.
+    if let Some(character) = argument
+        .chars()
+        .find(|ch| matches!(ch, '"' | '\r' | '\n' | '%' | '!'))
+    {
+        return Err(CoreLaunchError::Unsafe(format!(
+            "cannot pass a path containing `{character}` through cmd.exe: {}",
+            excerpt(argument)
+        )));
+    }
+    Ok(format!("\"{argument}\""))
+}
+
+/// Start one Core process, drain its output and enforce the timeout.
+fn run_core(
+    core: &Path,
+    kind: CoreKind,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<CoreRun, CoreLaunchError> {
+    let mut command = core_command(core, kind, args)?;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = command.spawn().map_err(launch_error)?;
+    let stdout = child.stdout.take().map(spawn_drain);
+    let stderr = child.stderr.take().map(spawn_drain);
+
+    let deadline = Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut kill_warning = None;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    timed_out = true;
+                    kill_warning = kill_tree(&mut child);
+                    break child.wait().ok();
+                }
+                std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+            }
+            Err(_) => {
+                timed_out = true;
+                kill_warning = kill_tree(&mut child);
+                break child.wait().ok();
+            }
+        }
+    };
+
+    // The child is gone, but an inherited pipe may still be open in something
+    // it started; never let that hold the command past DRAIN_TIMEOUT. Both
+    // pipes share one deadline: an orphan inheriting both must not buy twice
+    // the budget.
+    let drain_deadline = Instant::now() + DRAIN_TIMEOUT;
+    let (stdout, stdout_stalled) = finish_drain(stdout, drain_deadline);
+    let (stderr, stderr_stalled) = finish_drain(stderr, drain_deadline);
+    Ok(CoreRun {
+        timed_out,
+        success: status.map(|status| status.success()).unwrap_or(false),
+        code: status.and_then(|status| status.code()),
+        stdout: decode_output(&stdout),
+        stderr: decode_output(&stderr),
+        kill_warning,
+        output_stalled: stdout_stalled || stderr_stalled,
+    })
+}
+
+fn launch_error(error: std::io::Error) -> CoreLaunchError {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => {
+            CoreLaunchError::Missing(format!("cannot start PicGo-Core: {error}"))
+        }
+        std::io::ErrorKind::PermissionDenied => {
+            CoreLaunchError::NotExecutable(format!("PicGo-Core is not executable: {error}"))
+        }
+        _ => CoreLaunchError::Failed(format!("cannot start PicGo-Core: {error}")),
+    }
+}
+
+/// A child pipe being read on a background thread.
+struct Drain {
+    /// Shared so output already read is available even when [`DRAIN_TIMEOUT`]
+    /// expires before the pipe reaches EOF.
+    data: Arc<Mutex<Vec<u8>>>,
+    done: mpsc::Receiver<()>,
+}
+
+/// Read a child pipe to EOF on its own thread, keeping at most [`OUTPUT_CAP`]
+/// bytes. Draining after the cap matters: a full pipe would stall the child
+/// into the timeout.
+fn spawn_drain<R: std::io::Read + Send + 'static>(mut reader: R) -> Drain {
+    let data = Arc::new(Mutex::new(Vec::new()));
+    let buffer = Arc::clone(&data);
+    let (sender, done) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(read) => {
+                    if let Ok(mut kept) = buffer.lock() {
+                        if kept.len() < OUTPUT_CAP {
+                            let room = OUTPUT_CAP - kept.len();
+                            kept.extend_from_slice(&chunk[..read.min(room)]);
+                        }
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+        // The receiver may already be gone when the drain timed out; that is
+        // not an error, the thread simply finishes here.
+        let _ = sender.send(());
+    });
+    Drain { data, done }
+}
+
+/// Wait until `deadline` for the reader thread, then return what it collected.
+/// Returns whether the pipe was still open (likely an orphan holding it).
+fn finish_drain(drain: Option<Drain>, deadline: Instant) -> (Vec<u8>, bool) {
+    let Some(drain) = drain else {
+        return (Vec::new(), false);
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let stalled = drain.done.recv_timeout(remaining).is_err();
+    let data = drain
+        .data
+        .lock()
+        .map(|kept| kept.clone())
+        .unwrap_or_default();
+    (data, stalled)
+}
+
+/// The absolute taskkill.exe for this Windows install.
+///
+/// A PATH lookup could resolve to something else on the user's PATH; the
+/// system binary is the only one this code may run.
+#[cfg(windows)]
+fn taskkill_program_from(system_root: Option<&OsStr>) -> Result<PathBuf, String> {
+    let root = system_root
+        .ok_or_else(|| "SystemRoot is not set; cannot locate taskkill.exe".to_string())?;
+    let program = Path::new(root).join("System32").join("taskkill.exe");
+    if program.is_file() {
+        Ok(program)
+    } else {
+        Err(format!(
+            "taskkill.exe was not found at {}",
+            program.display()
+        ))
+    }
+}
+
+#[cfg(windows)]
+fn taskkill_program() -> Result<PathBuf, String> {
+    taskkill_program_from(std::env::var_os("SystemRoot").as_deref())
+}
+
+/// Kill the child and everything it started.
+///
+/// Returns a warning when the tree could not be killed completely; the caller
+/// still has `child.kill()` as the direct fallback.
+fn kill_tree(child: &mut Child) -> Option<String> {
+    let pid = child.id();
+    let mut warning = None;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        match taskkill_program() {
+            Ok(program) => {
+                let mut taskkill = Command::new(program);
+                taskkill
+                    .args(["/T", "/F", "/PID", &pid.to_string()])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW);
+                match taskkill.status() {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => warning = Some(format!("taskkill exited with {status}")),
+                    Err(error) => warning = Some(format!("cannot run taskkill.exe: {error}")),
+                }
+            }
+            Err(error) => warning = Some(error),
+        }
+    }
+    #[cfg(unix)]
+    {
+        // The CLI is the leader of its own process group (see core_command), so
+        // the negative pid reaches node and anything it spawned. `kill` is a
+        // system utility; unlike taskkill there is no single absolute path
+        // across the supported Unix desktops.
+        match Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => {}
+            Ok(status) => warning = Some(format!("kill exited with {status}")),
+            Err(error) => warning = Some(format!("cannot run kill: {error}")),
+        }
+    }
+    let _ = child.kill();
+    warning
+}
+
+/// Parse the first `x.y.z` in a version transcript.
+fn find_version(text: &str) -> Option<((u64, u64, u64), String)> {
+    for token in text.split(|ch: char| !(ch.is_ascii_digit() || ch == '.')) {
+        let parts: Vec<&str> = token.split('.').collect();
+        if parts.len() != 3 {
+            continue;
+        }
+        if parts
+            .iter()
+            .any(|part| part.is_empty() || !part.chars().all(|ch| ch.is_ascii_digit()))
+        {
+            continue;
+        }
+        let version = (
+            parts[0].parse().ok()?,
+            parts[1].parse().ok()?,
+            parts[2].parse().ok()?,
+        );
+        let display = format!("{}.{}.{}", version.0, version.1, version.2);
+        return Some((version, display));
+    }
+    None
+}
+
+/// The last JSON array in a transcript, ignoring INFO/progress lines around it.
+fn last_json_array(text: &str) -> Option<Value> {
+    let starts: Vec<usize> = text.match_indices('[').map(|(index, _)| index).collect();
+    for start in starts.into_iter().rev() {
+        let Some(close) = text[start..].rfind(']') else {
+            continue;
+        };
+        if let Ok(Value::Array(items)) =
+            serde_json::from_str::<Value>(&text[start..start + close + 1])
+        {
+            return Some(Value::Array(items));
+        }
+    }
+    None
+}
+
+/// PicGo's logger writes every level to stdout with a bracketed prefix.
+fn picgo_error_message(text: &str) -> Option<String> {
+    const MARKER: &str = "[PicGo ERROR]";
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(index) = line.find(MARKER) {
+            let message = line[index + MARKER.len()..].trim_start_matches(':').trim();
+            return Some(if message.is_empty() {
+                line.to_string()
+            } else {
+                message.to_string()
+            });
+        }
+    }
+    None
+}
+
+/// True when a failed probe's output means the Node.js runtime is missing
+/// rather than the selected file being wrong.
+fn looks_like_missing_runtime(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "not recognized as an internal or external command",
+        "'node' is not recognized",
+        "node: not found",
+        "node: command not found",
+        "env: 'node'",
+        "cannot find module",
+        "exec format error",
+        "no such file or directory",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
+}
+
+fn missing_runtime_detail(transcript: &str) -> String {
+    let transcript = transcript.trim();
+    if transcript.is_empty() {
+        "the Node.js runtime PicGo-Core needs is not available".to_string()
+    } else {
+        format!(
+            "the Node.js runtime PicGo-Core needs is not available: {}",
+            excerpt(transcript)
+        )
+    }
+}
+
+/// Decode child output.
+///
+/// Node writes UTF-8, but cmd.exe's own error lines ("'node' is not
+/// recognized…", "The system cannot find the path…") use the OEM code page, so
+/// a hard UTF-8 decode would turn the one diagnostic the user needs into
+/// mojibake. Fall back to the same detection the Markdown reader uses.
+fn decode_output(bytes: &[u8]) -> String {
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_string();
+    }
+    let mut detector = chardetng::EncodingDetector::new();
+    detector.feed(bytes, true);
+    let encoding = detector.guess(None, true);
+    let (decoded, _, _) = encoding.decode(bytes);
+    decoded.into_owned()
+}
+
+/// Remove ANSI colour sequences; PicGo's CLI colours its log prefixes.
+fn strip_ansi(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        cleaned.push(ch);
+    }
+    cleaned
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("picgo-core-test-tmp")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create a Core test scratch directory");
+        dir
+    }
+
+    /// Write one runnable fixture for this platform: a `.cmd` on Windows, a
+    /// `#!/bin/sh` script elsewhere. Both sides receive the same behaviour.
+    fn fixture(dir: &Path, name: &str, windows: &str, unix: &str) -> PathBuf {
+        let _ = (windows, unix);
+        #[cfg(windows)]
+        {
+            let path = dir.join(format!("{name}.cmd"));
+            std::fs::write(&path, windows.replace('\n', "\r\n")).expect("write the batch fixture");
+            path
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(name);
+            std::fs::write(&path, unix).expect("write the shell fixture");
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).unwrap();
+            path
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            dir.join(name)
+        }
+    }
+
+    fn fixture_path(core: &Path) -> String {
+        core.to_string_lossy().into_owned()
+    }
+
+    /// Simulate the native picker having chosen `core`.
+    fn selected_for(core: &Path) -> SelectedCores {
+        let selected = SelectedCores::default();
+        selected.select(core).expect("fixture can be selected");
+        selected
+    }
+
+    /// Probe a fixture the way the picker flow would: select it first.
+    fn probe_fixture(core: &Path, ready: &ReadyCores) -> PicgoCoreProbe {
+        let selected = selected_for(core);
+        probe_core_with_timeout(&fixture_path(core), &selected, ready, PROBE_TIMEOUT)
+    }
+
+    /// A 3.x CLI: reports its version and shows the upload options.
+    fn ready_script(version: &str) -> (String, String) {
+        (
+            format!(
+                "@echo off\nif \"%~1\"==\"--version\" goto version\nif \"%~1\"==\"upload\" if \"%~2\"==\"--help\" goto help\nexit /b 2\n:version\necho {version}\nexit /b 0\n:help\necho Usage: picgo upload [options] [input...]\necho Options:\necho   --format ^<format^>  output format: pretty ^| json\nexit /b 0\n"
+            ),
+            format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo {version}\n  exit 0\nfi\nif [ \"$1\" = \"upload\" ] && [ \"$2\" = \"--help\" ]; then\n  echo \"Usage: picgo upload [options] [input...]\"\n  echo \"  --format <format>  output format: pretty | json\"\n  exit 0\nfi\nexit 2\n"
+            ),
+        )
+    }
+
+    /// A CLI whose version is modern but whose upload help is not PicGo's.
+    fn node_help_script() -> (String, String) {
+        (
+            "@echo off\nif \"%~1\"==\"--version\" goto version\nif \"%~1\"==\"upload\" goto help\nexit /b 2\n:version\necho 3.2.0\nexit /b 0\n:help\necho Usage: node [options] [script.js] [arguments]\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 3.2.0\n  exit 0\nfi\necho \"Usage: node [options] [script.js] [arguments]\"\nexit 0\n"
+                .to_string(),
+        )
+    }
+
+    /// A CLI whose Node.js runtime is missing (cmd.exe reports it, exit 9009).
+    fn missing_runtime_script() -> (String, String) {
+        (
+            "@echo off\necho 'node' is not recognized as an internal or external command 1>&2\nexit /b 9009\n"
+                .to_string(),
+            "#!/bin/sh\necho 'node: not found' 1>&2\nexit 9009\n".to_string(),
+        )
+    }
+
+    /// A successful JSON upload that records its own arguments.
+    fn upload_success_script() -> (String, String) {
+        (
+            "@echo off\nchcp 65001 >nul\necho %*> \"%~dp0args.txt\"\necho [PicGo INFO]: Uploading image\necho [PicGo SUCCESS]: \necho [{\"imgUrl\":\"https://cdn.example.com/uploaded.png\",\"fileName\":\"photo.png\"}]\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\necho '[PicGo INFO]: Uploading image'\necho '[PicGo SUCCESS]: '\necho '[{\"imgUrl\":\"https://cdn.example.com/uploaded.png\",\"fileName\":\"photo.png\"}]'\nexit 0\n"
+                .to_string(),
+        )
+    }
+
+    fn script_with_output(output: &str, code: u8) -> (String, String) {
+        (
+            format!("@echo off\necho {output}\nexit /b {code}\n"),
+            format!("#!/bin/sh\necho '{output}'\nexit {code}\n"),
+        )
+    }
+
+    /// Sleeps past any reasonable test timeout and only then writes a marker.
+    fn slow_script() -> (String, String) {
+        (
+            "@echo off\nping -n 3 127.0.0.1 >nul\necho late> \"%~dp0late.txt\"\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\nsleep 2\necho late > \"$(dirname \"$0\")/late.txt\"\nexit 0\n".to_string(),
+        )
+    }
+
+    /// A script that leaves a marker whenever it is executed.
+    fn marker_script() -> (String, String) {
+        (
+            "@echo off\nchcp 65001 >nul\necho ran> \"%~dp0executed.txt\"\necho 3.2.0\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\necho ran > \"$(dirname \"$0\")/executed.txt\"\necho 3.2.0\nexit 0\n"
+                .to_string(),
+        )
+    }
+
+    /// Prints a valid JSON result, then leaves a grandchild holding stdout open.
+    fn orphan_pipe_script() -> (String, String) {
+        (
+            "@echo off\necho [PicGo SUCCESS]: \necho [{\"imgUrl\":\"https://cdn.example.com/orphan.png\"}]\nstart /b ping -n 5 127.0.0.1\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\necho '[PicGo SUCCESS]: '\necho '[{\"imgUrl\":\"https://cdn.example.com/orphan.png\"}]'\nsleep 4 &\nexit 0\n"
+                .to_string(),
+        )
+    }
+
+    fn core_run(success: bool, code: Option<i32>, stdout: &str, stderr: &str) -> CoreRun {
+        CoreRun {
+            timed_out: false,
+            success,
+            code,
+            stdout: stdout.to_string(),
+            stderr: stderr.to_string(),
+            kill_warning: None,
+            output_stalled: false,
+        }
+    }
+
+    // ---- renderer contract ----------------------------------------------
+
+    #[test]
+    fn probe_serializes_as_the_renderer_expects() {
+        let probe = PicgoCoreProbe {
+            status: PicgoCoreProbeStatus::Ready,
+            version: Some("3.2.0".to_string()),
+            detail: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&probe).unwrap(),
+            serde_json::json!({ "status": "ready", "version": "3.2.0" })
+        );
+        for (status, expected) in [
+            (PicgoCoreProbeStatus::PathInvalid, "pathInvalid"),
+            (PicgoCoreProbeStatus::RuntimeMissing, "runtimeMissing"),
+            (
+                PicgoCoreProbeStatus::UnsupportedVersion,
+                "unsupportedVersion",
+            ),
+        ] {
+            let probe = PicgoCoreProbe {
+                status,
+                version: None,
+                detail: Some("why".to_string()),
+            };
+            assert_eq!(
+                serde_json::to_value(&probe).unwrap()["status"],
+                serde_json::json!(expected)
+            );
+        }
+    }
+
+    // ---- version parsing -------------------------------------------------
+
+    #[test]
+    fn version_parser_accepts_common_picgo_output() {
+        for (text, expected) in [
+            ("3.2.0\n", "3.2.0"),
+            ("v3.0.1", "3.0.1"),
+            ("picgo/3.1.0 node/20.19.0", "3.1.0"),
+            ("PicGo-Core 3.0.0", "3.0.0"),
+        ] {
+            let (version, display) = find_version(text).expect(text);
+            assert_eq!(
+                version,
+                (
+                    3,
+                    expected.split('.').nth(1).unwrap().parse().unwrap(),
+                    expected.split('.').nth(2).unwrap().parse().unwrap()
+                )
+            );
+            assert_eq!(display, expected);
+        }
+    }
+
+    #[test]
+    fn version_parser_needs_three_numeric_parts() {
+        assert!(find_version("not a version").is_none());
+        assert!(find_version("PicGo 3.0").is_none());
+        assert!(find_version("").is_none());
+    }
+
+    #[test]
+    fn version_comparison_uses_the_3_0_0_floor() {
+        assert!((3, 0, 0) >= MINIMUM_VERSION);
+        assert!((3, 2, 0) >= MINIMUM_VERSION);
+        assert!((2, 0, 3) < MINIMUM_VERSION);
+    }
+
+    // ---- probe matrix ----------------------------------------------------
+
+    #[test]
+    fn blank_path_is_path_invalid() {
+        let ready = ReadyCores::default();
+        let probe =
+            probe_core_with_timeout("   ", &SelectedCores::default(), &ready, PROBE_TIMEOUT);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe.detail.unwrap().contains("native picker"));
+    }
+
+    #[test]
+    fn missing_path_is_path_invalid() {
+        let dir = scratch("missing-path");
+        let ready = ReadyCores::default();
+        let probe = probe_core_with_timeout(
+            dir.join("missing.cmd").to_string_lossy().as_ref(),
+            &SelectedCores::default(),
+            &ready,
+            PROBE_TIMEOUT,
+        );
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+    }
+
+    #[test]
+    fn a_directory_is_path_invalid() {
+        let dir = scratch("directory-path");
+        let ready = ReadyCores::default();
+        let selected = selected_for(&dir);
+        let probe = probe_core_with_timeout(
+            dir.to_string_lossy().as_ref(),
+            &selected,
+            &ready,
+            PROBE_TIMEOUT,
+        );
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+    }
+
+    #[test]
+    fn an_unselected_path_is_never_executed() {
+        let dir = scratch("unselected-path");
+        let scripts = marker_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        // No picker selection: the probe must refuse before touching the file.
+        let probe = probe_core_with_timeout(
+            &fixture_path(&core),
+            &SelectedCores::default(),
+            &ready,
+            PROBE_TIMEOUT,
+        );
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe.detail.unwrap().contains("native picker"));
+        assert!(
+            !dir.join("executed.txt").exists(),
+            "the probe executed a path the picker never selected"
+        );
+    }
+
+    #[test]
+    fn ready_core_probe_reports_version_and_arms_the_gate() {
+        let dir = scratch("probe ready");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        assert_eq!(probe.version.as_deref(), Some("3.2.0"));
+        assert!(probe.detail.is_none());
+        assert!(
+            ready.require(&fixture_path(&core)).is_ok(),
+            "a ready probe must let this exact path upload"
+        );
+    }
+
+    #[test]
+    fn old_core_is_unsupported_version() {
+        let dir = scratch("old-version");
+        let scripts = ready_script("2.0.3");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(
+            probe.status,
+            PicgoCoreProbeStatus::UnsupportedVersion,
+            "{probe:?}"
+        );
+        assert_eq!(probe.version.as_deref(), Some("2.0.3"));
+        assert!(probe.detail.unwrap().contains("3.0.0"));
+        assert!(ready.require(&fixture_path(&core)).is_err());
+    }
+
+    #[test]
+    fn unparsable_version_is_path_invalid() {
+        let dir = scratch("bad-version");
+        let scripts = script_with_output("not a version", 0);
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+    }
+
+    #[test]
+    fn missing_node_runtime_is_runtime_missing() {
+        let dir = scratch("missing-node");
+        let scripts = missing_runtime_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(
+            probe.status,
+            PicgoCoreProbeStatus::RuntimeMissing,
+            "{probe:?}"
+        );
+        assert!(probe.detail.unwrap().to_ascii_lowercase().contains("node"));
+    }
+
+    #[test]
+    fn a_modern_version_that_is_not_picgo_is_path_invalid() {
+        let dir = scratch("not-picgo");
+        let scripts = node_help_script();
+        let core = fixture(&dir, "node", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert_eq!(probe.version.as_deref(), Some("3.2.0"));
+    }
+
+    #[test]
+    fn a_silent_probe_times_out_as_runtime_missing() {
+        let dir = scratch("probe-timeout");
+        let scripts = slow_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+        let started = Instant::now();
+
+        let selected = selected_for(&core);
+        let probe = probe_core_with_timeout(
+            &fixture_path(&core),
+            &selected,
+            &ready,
+            Duration::from_millis(250),
+        );
+        assert_eq!(
+            probe.status,
+            PicgoCoreProbeStatus::RuntimeMissing,
+            "{probe:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        std::thread::sleep(Duration::from_millis(2100));
+        assert!(
+            !dir.join("late.txt").exists(),
+            "the probed process was not killed on timeout"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_non_core_extension_is_path_invalid() {
+        let dir = scratch("wrong-extension");
+        let path = dir.join("picgo.txt");
+        std::fs::write(&path, b"not a shim").unwrap();
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&path, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe.detail.unwrap().contains("exe"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_script_without_the_executable_bit_is_path_invalid() {
+        let dir = scratch("not-executable");
+        let path = dir.join("picgo");
+        std::fs::write(&path, b"#!/bin/sh\nexit 0\n").unwrap();
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&path, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe.detail.unwrap().contains("executable"));
+    }
+
+    // ---- ready-path gate ------------------------------------------------
+
+    #[test]
+    fn upload_without_a_probe_is_core_not_configured() {
+        let dir = scratch("gate-unprobed");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let error = ready.require(&fixture_path(&core)).unwrap_err();
+        assert_eq!(error.code, "coreNotConfigured");
+    }
+
+    #[test]
+    fn a_second_path_needs_its_own_probe() {
+        let dir = scratch("gate-second-path");
+        let scripts = ready_script("3.2.0");
+        let first = fixture(&dir, "picgo-one", &scripts.0, &scripts.1);
+        let second = fixture(&dir, "picgo-two", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&first, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        let error = ready.require(&fixture_path(&second)).unwrap_err();
+        assert_eq!(error.code, "coreNotReady");
+        assert!(ready.require(&fixture_path(&first)).is_ok());
+    }
+
+    #[test]
+    fn a_failed_probe_clears_the_previous_ready_path() {
+        let dir = scratch("gate-clear");
+        let good = ready_script("3.2.0");
+        let bad = ready_script("1.5.7");
+        let ready_core = fixture(&dir, "picgo-good", &good.0, &good.1);
+        let old_core = fixture(&dir, "picgo-old", &bad.0, &bad.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&ready_core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        let probe = probe_fixture(&old_core, &ready);
+        assert_eq!(
+            probe.status,
+            PicgoCoreProbeStatus::UnsupportedVersion,
+            "{probe:?}"
+        );
+        assert_eq!(
+            ready.require(&fixture_path(&ready_core)).unwrap_err().code,
+            "coreNotConfigured"
+        );
+    }
+
+    #[test]
+    fn an_empty_core_path_is_core_not_configured() {
+        let ready = ReadyCores::default();
+        assert_eq!(ready.require("  ").unwrap_err().code, "coreNotConfigured");
+    }
+
+    #[test]
+    fn a_replaced_core_file_is_core_not_ready() {
+        let dir = scratch("gate-replaced");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        assert!(ready.require(&fixture_path(&core)).is_ok());
+
+        // Same path, different bytes: the verified identity is gone.
+        std::fs::write(&core, b"replaced after probing").unwrap();
+        let error = ready.require(&fixture_path(&core)).unwrap_err();
+        assert_eq!(error.code, "coreNotReady");
+        assert!(error.detail.contains("changed"));
+    }
+
+    #[test]
+    fn picking_a_new_path_clears_the_previous_ready_state() {
+        let dir = scratch("gate-repick");
+        let scripts = ready_script("3.2.0");
+        let first = fixture(&dir, "picgo-first", &scripts.0, &scripts.1);
+        let second = fixture(&dir, "picgo-second", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&first, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+
+        let selected = SelectedCores::default();
+        assert!(accept_picked_path(&selected, &ready, &second).is_some());
+        assert_eq!(
+            ready.require(&fixture_path(&first)).unwrap_err().code,
+            "coreNotConfigured"
+        );
+    }
+
+    // ---- upload output classification -----------------------------------
+
+    #[test]
+    fn json_after_progress_and_colour_prefixes_is_accepted() {
+        let run = core_run(
+            true,
+            Some(0),
+            "\u{1b}[32m[PicGo SUCCESS]:\u{1b}[39m \n[{\"imgUrl\":\"https://cdn.example.com/a.png\"}]",
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
+            "https://cdn.example.com/a.png"
+        );
+    }
+
+    #[test]
+    fn progress_lines_before_the_json_are_tolerated() {
+        let run = core_run(
+            true,
+            Some(0),
+            "Uploading photo.png 1/2 MB\n[PicGo INFO]: almost there\n[PicGo SUCCESS]: \n[{\"imgUrl\":\"https://cdn.example.com/a.png\"}]",
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
+            "https://cdn.example.com/a.png"
+        );
+    }
+
+    #[test]
+    fn the_last_json_array_wins() {
+        let run = core_run(
+            true,
+            Some(0),
+            "[{\"imgUrl\":\"https://cdn.example.com/first.png\"}]\n[{\"imgUrl\":\"https://cdn.example.com/last.png\"}]",
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
+            "https://cdn.example.com/last.png"
+        );
+    }
+
+    #[test]
+    fn pretty_printed_json_array_is_accepted() {
+        let run = core_run(
+            true,
+            Some(0),
+            "[\n  {\n    \"imgUrl\": \"https://cdn.example.com/pretty.png\"\n  }\n]",
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
+            "https://cdn.example.com/pretty.png"
+        );
+    }
+
+    #[test]
+    fn an_empty_result_is_core_no_url() {
+        let run = core_run(true, Some(0), "[]", "");
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code,
+            "coreNoUrl"
+        );
+    }
+
+    #[test]
+    fn an_array_without_img_url_is_core_no_url() {
+        let run = core_run(true, Some(0), "[{\"fileName\":\"a.png\"}]", "");
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code,
+            "coreNoUrl"
+        );
+    }
+
+    #[test]
+    fn exit_zero_without_output_is_core_no_url() {
+        let run = core_run(true, Some(0), "", "");
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code,
+            "coreNoUrl"
+        );
+    }
+
+    #[test]
+    fn exit_zero_with_a_picgo_error_is_core_config() {
+        let run = core_run(
+            true,
+            Some(0),
+            "[PicGo ERROR]: uploader is not configured. Run `picgo set uploader`",
+            "",
+        );
+        let error = classify_upload(run, UPLOAD_TIMEOUT).unwrap_err();
+        assert_eq!(error.code, "coreConfig");
+        assert!(error.detail.contains("not configured"));
+    }
+
+    #[test]
+    fn a_nonzero_exit_is_core_exit() {
+        let run = core_run(false, Some(3), "", "[PicGo ERROR]: boom");
+        let error = classify_upload(run, UPLOAD_TIMEOUT).unwrap_err();
+        assert_eq!(error.code, "coreExit");
+        assert!(error.detail.contains('3'));
+    }
+
+    #[test]
+    fn a_timed_out_run_is_core_timeout() {
+        let run = CoreRun {
+            timed_out: true,
+            ..core_run(false, None, "", "")
+        };
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code,
+            "coreTimeout"
+        );
+    }
+
+    #[test]
+    fn a_non_http_url_is_invalid_url() {
+        let run = core_run(
+            true,
+            Some(0),
+            "[{\"imgUrl\":\"file:///C:/pictures/a.png\"}]",
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code,
+            "invalidUrl"
+        );
+    }
+
+    #[test]
+    fn launch_errors_map_to_the_upload_codes() {
+        assert_eq!(
+            CoreLaunchError::Missing("x".into())
+                .into_upload_error()
+                .code,
+            "coreSpawnFailed"
+        );
+        assert_eq!(
+            CoreLaunchError::Failed("x".into()).into_upload_error().code,
+            "coreSpawnFailed"
+        );
+        assert_eq!(
+            CoreLaunchError::NotExecutable("x".into())
+                .into_upload_error()
+                .code,
+            "coreNotExecutable"
+        );
+        assert_eq!(
+            CoreLaunchError::Unsafe("x".into()).into_upload_error().code,
+            "coreNotExecutable"
+        );
+    }
+
+    // ---- real child processes (fixtures, no network) --------------------
+
+    #[test]
+    fn upload_passes_the_path_and_json_format_in_order() {
+        let dir = scratch("upload-args");
+        let scripts = upload_success_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let image = dir.join("照片 1.png");
+        std::fs::write(&image, [1u8, 2, 3]).unwrap();
+
+        let url = run_upload_process(&core, &image.to_string_lossy(), Duration::from_secs(10))
+            .expect("the fake upload succeeds");
+        assert_eq!(url, "https://cdn.example.com/uploaded.png");
+
+        let args =
+            std::fs::read_to_string(dir.join("args.txt")).expect("fixture recorded its args");
+        let upload_at = args.find("upload").expect("upload subcommand");
+        let image_at = args.find("照片 1.png").expect("image path");
+        let format_at = args.find("--format").expect("--format flag");
+        let json_at = args.rfind("json").expect("json format value");
+        assert!(
+            upload_at < image_at && image_at < format_at && format_at < json_at,
+            "arguments are not in `upload <image> --format json` order: {args}"
+        );
+    }
+
+    #[test]
+    fn upload_timeout_kills_the_process_tree() {
+        let dir = scratch("upload-timeout");
+        let scripts = slow_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let image = dir.join("image.png");
+        std::fs::write(&image, [1u8]).unwrap();
+
+        let started = Instant::now();
+        let error = run_upload_process(&core, &image.to_string_lossy(), Duration::from_millis(250))
+            .unwrap_err();
+        assert_eq!(error.code, "coreTimeout");
+        assert!(started.elapsed() < Duration::from_secs(3));
+
+        // The fixture writes this only after its sleep; a killed tree cannot.
+        std::thread::sleep(Duration::from_millis(2100));
+        assert!(
+            !dir.join("late.txt").exists(),
+            "the upload's child process outlived the timeout"
+        );
+    }
+
+    #[test]
+    fn a_core_path_with_spaces_is_launched() {
+        let dir = scratch("core path with spaces");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+    }
+
+    #[test]
+    fn an_orphan_holding_stdout_does_not_stall_the_upload() {
+        let dir = scratch("orphan-stdout");
+        let scripts = orphan_pipe_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let image = dir.join("image.png");
+        std::fs::write(&image, [1u8]).unwrap();
+
+        let started = Instant::now();
+        let url = run_upload_process(&core, &image.to_string_lossy(), Duration::from_secs(20))
+            .expect("output printed before the pipe stalled is enough");
+        let elapsed = started.elapsed();
+        assert_eq!(url, "https://cdn.example.com/orphan.png");
+        assert!(
+            elapsed >= DRAIN_TIMEOUT.saturating_sub(Duration::from_millis(300)),
+            "the drain did not wait for a still-open pipe: {elapsed:?}"
+        );
+        assert!(
+            elapsed < DRAIN_TIMEOUT + Duration::from_secs(2),
+            "an inherited pipe held the upload open past the drain bound: {elapsed:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn taskkill_is_resolved_from_the_absolute_system32_path() {
+        let dir = scratch("taskkill-path");
+        assert!(
+            taskkill_program_from(Some(dir.as_os_str())).is_err(),
+            "a root without System32/taskkill.exe is an error"
+        );
+        std::fs::create_dir_all(dir.join("System32")).unwrap();
+        let fake = dir.join("System32").join("taskkill.exe");
+        std::fs::write(&fake, b"fake").unwrap();
+        let found = taskkill_program_from(Some(dir.as_os_str())).expect("absolute taskkill");
+        assert!(found.is_absolute());
+        assert_eq!(found, fake);
+        assert!(taskkill_program_from(None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cmd_quoting_rejects_expansion_characters() {
+        for argument in [r"C:\100% done\photo.png", r"C:\photo!1.png"] {
+            let error = quote_cmd_argument(argument).unwrap_err();
+            assert!(
+                error.detail().to_ascii_lowercase().contains("cmd.exe"),
+                "detail: {}",
+                error.detail()
+            );
+        }
+        assert!(quote_cmd_argument(r"C:\图片 目录\照片 1.png").is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_upload_rejects_percent_in_the_image_path() {
+        let dir = scratch("image-percent");
+        let scripts = upload_success_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let image = dir.join("100% done.png");
+        std::fs::write(&image, [1u8]).unwrap();
+
+        let error = run_upload_process(&core, &image.to_string_lossy(), Duration::from_secs(5))
+            .unwrap_err();
+        assert_eq!(error.code, "rejected");
+        assert!(error.detail.contains('%'), "detail: {}", error.detail);
+        assert!(
+            !dir.join("args.txt").exists(),
+            "cmd.exe was started with an unsafe image path"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_probe_rejects_percent_in_the_core_path() {
+        let dir = scratch("core-percent");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo 100%", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe
+            .detail
+            .unwrap()
+            .to_ascii_lowercase()
+            .contains("cmd.exe"));
+    }
+
+    #[test]
+    fn strip_ansi_keeps_plain_text_and_removes_colour() {
+        assert_eq!(
+            strip_ansi("\u{1b}[32m[PicGo SUCCESS]:\u{1b}[39m ok"),
+            "[PicGo SUCCESS]: ok"
+        );
+        assert_eq!(strip_ansi("no colour"), "no colour");
+    }
+}

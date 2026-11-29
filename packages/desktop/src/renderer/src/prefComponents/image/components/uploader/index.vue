@@ -17,96 +17,38 @@
         :on-change="(value) => setCurrentUploader(value)"
       />
       <PicgoPanel v-if="currentUploader === 'picgo'" />
-      <div
-        v-if="currentUploader === 'cliScript'"
-        class="script"
-      >
-        <div class="description">
-          {{ t('preferences.image.uploader.scriptDescription') }}
-        </div>
-        <div class="form-group">
-          <div class="label">
-            {{ t('preferences.image.uploader.scriptLocation') }}:
-          </div>
-          <el-input
-            v-model="cliScript"
-            :placeholder="t('preferences.image.uploader.scriptPath')"
-            size="mini"
-          />
-        </div>
-        <div class="form-group">
-          <el-button
-            size="mini"
-            :disabled="cliScriptDisable"
-            @click="save()"
-          >
-            {{ t('preferences.image.uploader.save') }}
-          </el-button>
-        </div>
-      </div>
+      <PicgoCorePanel v-if="currentUploader === 'picgoCore'" />
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { usePreferencesStore } from '@/store/preferences'
 import getServices from './services'
 import type { UploaderServiceId } from './services'
-import { isFileExecutable } from '@/util/fileSystem'
 import CurSelect from '@/prefComponents/common/select/index.vue'
-import notice from '@/services/notification'
 import { storeToRefs } from 'pinia'
 import PicgoPanel from './PicgoPanel.vue'
+import PicgoCorePanel from './PicgoCorePanel.vue'
 import type { PrefSelectOption } from '@/prefComponents/common/types'
 
 const { t } = useI18n()
 
 const preferenceStore = usePreferencesStore()
 
+// Only uploaders this build can execute are offered. A stored legacy id is
+// rewritten by the store's one-time migration before this list renders.
 const uploaderOptions: PrefSelectOption<string>[] = Object.keys(getServices()).map((name) => {
   const services = getServices()
   const { name: label } = services[name as UploaderServiceId]
   return {
     label,
-    value: name,
-    // First phase supports PicGo only; keep the legacy option visible but
-    // disabled instead of letting users configure an uploader that cannot run.
-    disabled: name === 'cliScript'
+    value: name
   }
 })
-const cliScript = ref<string>('')
-const {
-  currentUploader,
-  cliScript: prefCliScript
-} = storeToRefs(preferenceStore)
 
-// The executable check is async through the bridge, so the disabled state needs
-// its own ref instead of awaiting inside the computed.
-const cliScriptExecutable = ref(false)
-watch(
-  cliScript,
-  async (value) => {
-    if (!value) {
-      cliScriptExecutable.value = false
-      return
-    }
-    try {
-      cliScriptExecutable.value = await isFileExecutable(value)
-    } catch {
-      cliScriptExecutable.value = false
-    }
-  },
-  { immediate: true }
-)
-const cliScriptDisable = computed(() => !cliScript.value || !cliScriptExecutable.value)
-
-onMounted(() => {
-  nextTick(() => {
-    cliScript.value = prefCliScript.value
-  })
-})
+const { currentUploader } = storeToRefs(preferenceStore)
 
 const getServiceNameById = (id: string): string => {
   const services = getServices()
@@ -114,18 +56,6 @@ const getServiceNameById = (id: string): string => {
     return services[id as UploaderServiceId].name
   }
   return id
-}
-
-const save = (): void => {
-  preferenceStore.SET_USER_DATA({
-    type: 'cliScript',
-    value: cliScript.value
-  })
-  notice.notify({
-    title: t('preferences.image.uploader.saveConfig'),
-    message: t('preferences.image.uploader.scriptConfigSaved'),
-    type: 'primary'
-  })
 }
 
 const setCurrentUploader = (value: string | number | boolean): void => {

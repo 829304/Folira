@@ -571,7 +571,8 @@
         "scriptConfigSaved": "腳本設定已儲存",
         "services": {
           "picgo": "PicGo",
-          "cliScript": "CLI 腳本"
+          "cliScript": "CLI 腳本",
+          "picgoCore": "PicGo-Core"
         },
         "pleaseInstall": "請安裝",
         "scriptPath": "腳本路徑",
@@ -591,6 +592,28 @@
           "checking": "正在檢查 PicGo 本機服務…",
           "refresh": "重新檢查",
           "testUpload": "測試上傳"
+        },
+        "picgoCore": {
+          "title": "PicGo-Core 命令列",
+          "description": "透過 PicGo-Core CLI 上傳圖片。應用程式會執行你選擇的執行檔，並使用 PicGo-Core 中設定的圖床。",
+          "pathLabel": "執行檔路徑",
+          "pathPlaceholder": "picgo 執行檔路徑",
+          "choose": "選擇…",
+          "detect": "偵測",
+          "detecting": "偵測中…",
+          "stateUnconfigured": "尚未設定 PicGo-Core 執行檔",
+          "stateNotChecked": "已填寫路徑，請按「偵測」驗證",
+          "statePathInvalid": "此路徑不是可用的 PicGo-Core 執行檔",
+          "stateRuntimeMissing": "找不到 Node.js，PicGo-Core 無法執行",
+          "stateUnsupportedVersion": "不支援此 PicGo-Core 版本",
+          "stateReady": "PicGo-Core 已就緒",
+          "version": "版本：{version}",
+          "executableFilter": "PicGo-Core 執行檔",
+          "configGuideTitle": "設定圖床",
+          "configGuide": "在終端機執行 picgo set uploader，或編輯 ~/.picgo/config.json 來選擇圖床。S3、R2 與 MinIO 可透過 PicGo 上傳外掛支援。",
+          "configGuideHint": "此外掛僅決定要執行哪個執行檔；上傳會使用 PicGo-Core 中已設定的圖床與外掛。",
+          "stateNeedsSelection": "本工作階段需要重新選擇 PicGo-Core",
+          "needsSelectionHint": "這裡只顯示已儲存的路徑。請重新選擇 PicGo-Core 執行檔，之後才能偵測或使用。"
         }
       },
       "defaultBehavior": "貼上或拖曳圖片到 Folira 後的預設行為"
@@ -938,7 +961,7 @@
       "retryFailed": "重試失敗",
       "targetGone": "該圖片所屬的文件已不再開啟",
       "localFallbackFailed": "無法把圖片儲存在文件旁邊",
-      "unsupported": "目前版本不支援該圖片上傳器，請改用 PicGo。",
+      "unsupported": "目前版本不支援此圖片上傳器，請設定 PicGo 或 PicGo-Core。",
       "timeout": "PicGo 未及時回應",
       "notRunning": "PicGo 未執行",
       "rejected": "PicGo 拒絕了這次上傳",
@@ -948,7 +971,15 @@
       "authRequired": "PicGo 需要重新登入",
       "generic": "圖片上傳失敗",
       "unsupportedSource": "不支援此圖片來源",
-      "writeFailed": "無法寫入圖片檔案"
+      "writeFailed": "無法寫入圖片檔案",
+      "coreNotConfigured": "尚未設定 PicGo-Core",
+      "coreNotExecutable": "PicGo-Core 路徑無法執行",
+      "coreSpawnFailed": "無法啟動 PicGo-Core",
+      "coreTimeout": "PicGo-Core 未及時回應",
+      "coreExit": "PicGo-Core 異常結束",
+      "coreNoUrl": "PicGo-Core 沒有回傳圖片位址",
+      "coreConfig": "PicGo-Core 未設定圖床",
+      "coreNotReady": "已驗證的 PicGo-Core 路徑已變更，請重新偵測"
     }
   },
   "store": {

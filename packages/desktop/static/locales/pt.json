@@ -571,7 +571,8 @@
         "scriptConfigSaved": "Configuração de script salva",
         "services": {
           "picgo": "PicGo",
-          "cliScript": "Script CLI"
+          "cliScript": "Script CLI",
+          "picgoCore": "PicGo-Core"
         },
         "pleaseInstall": "Por favor instale",
         "scriptPath": "Caminho do script",
@@ -591,6 +592,28 @@
           "checking": "Checking PicGo's local server…",
           "refresh": "Check again",
           "testUpload": "Test upload"
+        },
+        "picgoCore": {
+          "title": "Linha de comando do PicGo-Core",
+          "description": "Envie imagens com a CLI do PicGo-Core. O aplicativo executa o arquivo escolhido e usa o serviço de imagens configurado no PicGo-Core.",
+          "pathLabel": "Caminho do executável",
+          "pathPlaceholder": "Caminho do executável picgo",
+          "choose": "Escolher…",
+          "detect": "Detectar",
+          "detecting": "Detectando…",
+          "stateUnconfigured": "Nenhum executável do PicGo-Core está configurado",
+          "stateNotChecked": "Caminho definido — execute Detectar para verificá-lo",
+          "statePathInvalid": "Esse caminho não é um executável do PicGo-Core utilizável",
+          "stateRuntimeMissing": "O Node.js não foi encontrado, então o PicGo-Core não pode ser executado",
+          "stateUnsupportedVersion": "Esta versão do PicGo-Core não é compatível",
+          "stateReady": "O PicGo-Core está pronto",
+          "version": "Versão: {version}",
+          "executableFilter": "Executável do PicGo-Core",
+          "configGuideTitle": "Configurar o serviço de imagens",
+          "configGuide": "Execute picgo set uploader em um terminal ou edite ~/.picgo/config.json para escolher o serviço de imagens. S3, R2 e MinIO são suportados por plugins de upload do PicGo.",
+          "configGuideHint": "Este painel apenas escolhe o executável; os envios usam o serviço e os plugins já configurados no PicGo-Core.",
+          "stateNeedsSelection": "O PicGo-Core precisa ser selecionado novamente nesta sessão",
+          "needsSelectionHint": "O caminho guardado é apenas informativo. Escolha o executável do PicGo-Core novamente antes de detectá-lo ou usá-lo."
         }
       },
       "defaultBehavior": "O comportamento padrão após colar ou arrastar a imagem para o Folira"
@@ -938,7 +961,7 @@
       "retryFailed": "Retry failed",
       "targetGone": "The document this image belongs to is no longer open",
       "localFallbackFailed": "Could not save the image beside the document",
-      "unsupported": "This image uploader is not available in this build. Configure PicGo instead.",
+      "unsupported": "Este uploader de imagens não está disponível nesta compilação. Configure o PicGo ou o PicGo-Core.",
       "timeout": "PicGo did not answer in time",
       "notRunning": "PicGo is not running",
       "rejected": "PicGo refused the upload",
@@ -948,7 +971,15 @@
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",
       "unsupportedSource": "This image source is not supported",
-      "writeFailed": "Could not write the image file"
+      "writeFailed": "Could not write the image file",
+      "coreNotConfigured": "O PicGo-Core não está configurado",
+      "coreNotExecutable": "O caminho do PicGo-Core não pode ser executado",
+      "coreSpawnFailed": "Não foi possível iniciar o PicGo-Core",
+      "coreTimeout": "O PicGo-Core não respondeu a tempo",
+      "coreExit": "O PicGo-Core terminou com erro",
+      "coreNoUrl": "O PicGo-Core não retornou nenhuma URL de imagem",
+      "coreConfig": "O PicGo-Core não tem serviço de imagens configurado",
+      "coreNotReady": "O caminho verificado do PicGo-Core mudou; detecte-o novamente"
     }
   },
   "store": {

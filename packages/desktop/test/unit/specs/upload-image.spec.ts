@@ -3,8 +3,9 @@ import { uploadImage } from '@/util/fileSystem'
 
 // uploadImage forwards to the preload contextBridge surface
 // (window.uploader.uploadImage). It must hand the IPC layer only a plain
-// serializable {currentUploader,cliScript} object — the full Pinia $state is a
-// Vue Proxy that Electron's structured-clone cannot serialize.
+// serializable {currentUploader,picgoCorePath} object — the full Pinia $state is
+// a Vue Proxy that Electron's structured-clone cannot serialize. The deprecated
+// cliScript value is neither used nor forwarded.
 const uploadImageFn = vi.fn((_payload?: unknown) => Promise.resolve('https://cdn/x.png'))
 
 const win = window as unknown as {
@@ -23,7 +24,7 @@ describe('uploadImage IPC payload shape', () => {
     const source = '/Users/someone/pictures/pic.png'
     const result = await uploadImage(docPath, source, {
       currentUploader: 'picgo',
-      cliScript: ''
+      picgoCorePath: '/opt/picgo'
     })
 
     expect(uploadImageFn).toHaveBeenCalledTimes(1)
@@ -31,13 +32,13 @@ describe('uploadImage IPC payload shape', () => {
     expect(payload.pathname).toBe(docPath)
     expect(payload.image).toBe(source)
     expect(payload.isPath).toBe(true)
-    expect(payload.preferences).toEqual({ currentUploader: 'picgo', cliScript: '' })
+    expect(payload.preferences).toEqual({ currentUploader: 'picgo', picgoCorePath: '/opt/picgo' })
     expect(result).toBe('https://cdn/x.png')
   })
 
   it('forwards a binary File with isPath:false and a Uint8Array + name', async() => {
     const file = new File([new Uint8Array([1, 2, 3])], 'pic.png', { type: 'image/png' })
-    await uploadImage(docPath, file, { currentUploader: 'picgo', cliScript: '' })
+    await uploadImage(docPath, file, { currentUploader: 'picgoCore', picgoCorePath: '/opt/picgo' })
 
     expect(uploadImageFn).toHaveBeenCalledTimes(1)
     const payload = uploadImageFn.mock.calls[0][0] as {
@@ -51,40 +52,48 @@ describe('uploadImage IPC payload shape', () => {
     expect(payload.image.name).toBe('pic.png')
     expect(payload.image.data).toBeInstanceOf(Uint8Array)
     expect(Array.from(payload.image.data)).toEqual([1, 2, 3])
-    expect(payload.preferences).toEqual({ currentUploader: 'picgo', cliScript: '' })
+    expect(payload.preferences).toEqual({ currentUploader: 'picgoCore', picgoCorePath: '/opt/picgo' })
   })
 
-  it('drops extra prefs keys, keeping only currentUploader and cliScript', async() => {
+  it('drops extra prefs keys and the retired cliScript value', async() => {
     // Simulates being handed the full preferences $state — only the two
     // whitelisted keys may cross the IPC boundary (structured-clone safety).
     const fatPrefs = {
-      currentUploader: 'picgo',
+      currentUploader: 'picgoCore',
+      picgoCorePath: '/opt/picgo',
       cliScript: '/usr/local/bin/upload.sh',
       imageInsertAction: 'folder',
       autoGuessEncoding: true,
       nested: { foo: 'bar' }
-    } as unknown as { currentUploader: string; cliScript?: string }
+    } as unknown as {
+      currentUploader: string
+      picgoCorePath?: string
+      cliScript?: string
+    }
 
     await uploadImage(docPath, '/x/y.png', fatPrefs)
 
     const payload = uploadImageFn.mock.calls[0][0] as { preferences: Record<string, unknown> }
     expect(payload.preferences).toEqual({
-      currentUploader: 'picgo',
-      cliScript: '/usr/local/bin/upload.sh'
+      currentUploader: 'picgoCore',
+      picgoCorePath: '/opt/picgo'
     })
-    expect(Object.keys(payload.preferences).sort()).toEqual(['cliScript', 'currentUploader'])
+    expect(Object.keys(payload.preferences).sort()).toEqual(['currentUploader', 'picgoCorePath'])
   })
 
-  it('defaults cliScript to an empty string when absent', async() => {
+  it('defaults picgoCorePath to an empty string when absent', async() => {
     await uploadImage(docPath, '/x/y.png', { currentUploader: 'picgo' })
 
     const payload = uploadImageFn.mock.calls[0][0] as { preferences: Record<string, unknown> }
-    expect(payload.preferences).toEqual({ currentUploader: 'picgo', cliScript: '' })
+    expect(payload.preferences).toEqual({ currentUploader: 'picgo', picgoCorePath: '' })
   })
 
   it('returns the uploader-provided URL', async() => {
     uploadImageFn.mockResolvedValueOnce('https://cdn/custom.png')
-    const result = await uploadImage(docPath, '/x/y.png', { currentUploader: 'github' })
+    const result = await uploadImage(docPath, '/x/y.png', {
+      currentUploader: 'picgoCore',
+      picgoCorePath: '/opt/picgo'
+    })
     expect(result).toBe('https://cdn/custom.png')
   })
 })

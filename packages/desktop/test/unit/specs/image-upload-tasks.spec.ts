@@ -17,7 +17,8 @@ import { persistLocalImageCopy } from '@/util/fileSystem'
 import type { UploadImagePreferences } from '@/util/fileSystem'
 import {
   dataUrlToFile,
-  resolveFallbackImageFolder
+  resolveFallbackImageFolder,
+  uploadPreferencesSnapshot
 } from '@/util/imageUpload'
 
 const preferences: UploadImagePreferences = { currentUploader: 'picgo', cliScript: '' }
@@ -577,5 +578,27 @@ describe('image upload local paths', () => {
     expect(file.name).toBe('clipboard.png')
     expect(file.type).toBe('image/png')
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(new Uint8Array([137, 80, 78, 71]))
+  })
+})
+
+describe('image upload task preference snapshot', () => {
+  it('keeps the uploader selected when the task started', () => {
+    const live: UploadImagePreferences = { currentUploader: 'picgo', picgoCorePath: '' }
+    const snapshot = uploadPreferencesSnapshot(live)
+
+    // The settings window can switch the uploader while the upload is in
+    // flight; the task must keep the uploader it started with, and so must its
+    // retry, which reads `task.preferences` rather than the live store.
+    live.currentUploader = 'picgoCore'
+    live.picgoCorePath = '/opt/picgo'
+
+    const task = createImageUploadTask({ ...taskInput('snapshot'), preferences: snapshot })
+
+    expect(task.preferences).toEqual({ currentUploader: 'picgo', picgoCorePath: '' })
+    expect(snapshot).not.toBe(live)
+    expect(uploadPreferencesSnapshot(task.preferences)).toEqual({
+      currentUploader: 'picgo',
+      picgoCorePath: ''
+    })
   })
 })

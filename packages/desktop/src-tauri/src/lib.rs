@@ -272,6 +272,11 @@ pub fn run() {
             commands::picgo::picgo_status,
             commands::picgo::picgo_upload,
             commands::picgo::picgo_test_upload,
+            // PicGo-Core uploader — runs the CLI the user installed
+            commands::picgo_core::pick_picgo_core_path,
+            commands::picgo_core::picgo_core_probe,
+            commands::picgo_core::picgo_core_upload,
+            commands::picgo_core::picgo_core_test_upload,
             // boot
             commands::boot::boot_info,
             commands::boot::load_locale,

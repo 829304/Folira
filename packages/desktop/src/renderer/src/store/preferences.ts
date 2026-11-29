@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import bus from '../bus'
 import { setLanguage } from '../i18n'
 import { rememberStoredPreferences, rememberStoredUserData } from '../tauri-bridge/preferences'
+import { normalizeStoredUploader } from '../util/uploaderMigration'
 
 // Finite-value unions where the runtime currently constrains the field.
 // We keep these as plain strings everywhere else to avoid forcing prematurely
@@ -130,6 +131,7 @@ export interface PreferencesState {
   cloudImages: unknown[]
   currentUploader: string
   cliScript: string
+  picgoCorePath: string
 }
 
 interface SingleSetPreferencePayload {
@@ -243,7 +245,8 @@ export const usePreferencesStore = defineStore('preferences', {
     webImages: [],
     cloudImages: [],
     currentUploader: 'picgo',
-    cliScript: ''
+    cliScript: '',
+    picgoCorePath: ''
   }),
 
   getters: {
@@ -270,7 +273,16 @@ export const usePreferencesStore = defineStore('preferences', {
      * into the preferences cache.
      */
     LOAD_STORED_USER_DATA(stored: Record<string, unknown>): void {
-      this.APPLY_PREFERENCE(stored as Partial<PreferencesState>)
+      // A stored legacy uploader id is normalized here, not in APPLY_PREFERENCE:
+      // broadcasts carry another window's real edit and must not be rewritten.
+      const { patch, persist } = normalizeStoredUploader(stored)
+      this.APPLY_PREFERENCE(patch as Partial<PreferencesState>)
+      if (persist) {
+        // One patch writes the migrated uploader id and its preserved Core path,
+        // so the file stops naming an uploader this build refuses. `cliScript`
+        // is left untouched for downgrade compatibility.
+        this.SET_USER_DATA_PATCH(persist)
+      }
     },
 
     /**
@@ -411,6 +423,11 @@ export const usePreferencesStore = defineStore('preferences', {
 
     SET_USER_DATA({ type, value }: SetUserDataPayload): void {
       window.electron.ipcRenderer.send('mt::set-user-data', { [type]: value })
+    },
+
+    /** Merge several user-data keys in one write; the migration needs both. */
+    SET_USER_DATA_PATCH(patch: Record<string, unknown>): void {
+      window.electron.ipcRenderer.send('mt::set-user-data', patch)
     },
 
     SET_IMAGE_FOLDER_PATH(value?: string): void {

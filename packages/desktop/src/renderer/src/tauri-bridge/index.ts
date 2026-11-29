@@ -40,7 +40,7 @@ import { exportDocument, printDocument, type ExportPayload } from './export'
 import { askForImagePath, moveOpenFileTo, renameOpenFile } from './files'
 import { hydrateImageAccessFiles, imagePreviewSrc } from './image-access'
 import { askForImageAutoPath } from './image-path'
-import { picgoStatus, picgoTestUpload, uploadImage } from './upload'
+import { pickPicgoCorePath, picgoCoreProbe, picgoCoreTestUpload, picgoStatus, picgoTestUpload, uploadImage } from './upload'
 import { askForImportFile, canImportWithPandoc, importWithPandoc } from './import'
 import { getPrefKeybindings, sendKeybindings } from './keybindings'
 import {
@@ -805,13 +805,14 @@ const stubbedExtras = () => ({
       invoke('load_locale', { lang: language }).then((v) => (v as Record<string, unknown>) ?? {})
   },
   ripgrep: buildRipgrep(),
-  // PicGo's local server is the only uploader the Tauri build implements.
-  // `upload.ts` normalizes the renderer payload into the request the Rust
-  // commands take and turns their `{code, detail}` failures into the message
-  // the editor shows; the CLI-script uploader is refused there with a localized
-  // reason rather than resolving with a value the caller would insert as an
-  // image path.
-  uploader: { uploadImage, picgoStatus, picgoTestUpload },
+  // PicGo's local server and the PicGo-Core command line are the two uploaders
+  // the Tauri build implements. `upload.ts` normalizes the renderer payload into
+  // the request the Rust commands take, routes it to the uploader the task
+  // snapshotted, and turns their `{code, detail}` failures into the message the
+  // editor shows. The retired CLI-script uploader is refused there with a
+  // localized reason rather than resolving with a value the caller would insert
+  // as an image path.
+  uploader: { uploadImage, picgoStatus, picgoTestUpload, pickPicgoCorePath, picgoCoreProbe, picgoCoreTestUpload },
   // Empty, not stubbed-and-forgotten: a WebView cannot enumerate installed
   // fonts, and deriving family names from font *filenames* would produce names
   // that do not exist ("msyh.ttc" is Microsoft YaHei). The picker falls back to

@@ -575,7 +575,8 @@
         "scriptConfigSaved": "脚本配置已保存",
         "services": {
           "picgo": "PicGo",
-          "cliScript": "CLI 脚本"
+          "cliScript": "CLI 脚本",
+          "picgoCore": "PicGo-Core"
         },
         "pleaseInstall": "请安装",
         "scriptPath": "脚本路径",
@@ -591,6 +592,28 @@
           "checking": "正在检查 PicGo 本地服务…",
           "refresh": "重新检查",
           "testUpload": "测试上传"
+        },
+        "picgoCore": {
+          "title": "PicGo-Core 命令行",
+          "description": "通过 PicGo-Core 命令行上传图片。应用会运行你选择的可执行文件，并使用 PicGo-Core 中配置的图床。",
+          "pathLabel": "可执行文件路径",
+          "pathPlaceholder": "picgo 可执行文件路径",
+          "choose": "选择…",
+          "detect": "检测",
+          "detecting": "检测中…",
+          "stateUnconfigured": "尚未配置 PicGo-Core 可执行文件",
+          "stateNotChecked": "已填写路径，请点击“检测”验证",
+          "statePathInvalid": "该路径不是可用的 PicGo-Core 可执行文件",
+          "stateRuntimeMissing": "未找到 Node.js，PicGo-Core 无法运行",
+          "stateUnsupportedVersion": "不支持该 PicGo-Core 版本",
+          "stateReady": "PicGo-Core 已就绪",
+          "version": "版本：{version}",
+          "executableFilter": "PicGo-Core 可执行文件",
+          "configGuideTitle": "配置图床",
+          "configGuide": "在终端运行 picgo set uploader，或编辑 ~/.picgo/config.json 来选择图床。S3、R2 和 MinIO 可通过 PicGo 上传插件支持。",
+          "configGuideHint": "此面板只决定运行哪个可执行文件；上传使用 PicGo-Core 中已配置的图床和插件。",
+          "stateNeedsSelection": "本会话需要重新选择 PicGo-Core",
+          "needsSelectionHint": "这里只显示已保存的路径。请重新选择 PicGo-Core 可执行文件，之后才能检测或使用。"
         }
       },
       "defaultBehavior": "粘贴或拖拽图片到 Folira 后的默认行为"
@@ -938,7 +961,7 @@
       "retryFailed": "重试失败",
       "targetGone": "该图片所属的文档已不再打开",
       "localFallbackFailed": "无法把图片保存到文档旁边",
-      "unsupported": "当前版本不支持该图片上传器，请使用 PicGo。",
+      "unsupported": "当前版本不支持该图片上传器，请配置 PicGo 或 PicGo-Core。",
       "timeout": "PicGo 未及时响应",
       "notRunning": "PicGo 未运行",
       "rejected": "PicGo 拒绝了这次上传",
@@ -948,7 +971,15 @@
       "authRequired": "PicGo 需要重新登录",
       "generic": "图片上传失败",
       "unsupportedSource": "不支持此图片来源",
-      "writeFailed": "无法写入图片文件"
+      "writeFailed": "无法写入图片文件",
+      "coreNotConfigured": "尚未配置 PicGo-Core",
+      "coreNotExecutable": "PicGo-Core 路径无法执行",
+      "coreSpawnFailed": "无法启动 PicGo-Core",
+      "coreTimeout": "PicGo-Core 未及时响应",
+      "coreExit": "PicGo-Core 异常退出",
+      "coreNoUrl": "PicGo-Core 没有返回图片地址",
+      "coreConfig": "PicGo-Core 未配置图床",
+      "coreNotReady": "已验证的 PicGo-Core 路径已变化，请重新检测"
     }
   },
   "store": {

@@ -1,8 +1,12 @@
 // The uploader bridge is the seam between `util/fileSystem.uploadImage` and the
 // Rust PicGo commands. The renderer can hand over a local path, a File or a
 // pasted data URL, while the backend accepts exactly one transport per request;
-// the bridge also owns error mapping, because a rejected invoke becomes the
-// message the editor shows the user. Both halves are pinned here.
+// the bridge also routes the request to the uploader the task snapshotted and
+// maps error codes to the message the editor shows. All of that is pinned here.
+//
+// Two uploaders are routable: the PicGo desktop server (`picgo_upload`) and the
+// PicGo-Core CLI (`picgo_core_upload`). The retired CLI-script uploader must be
+// refused without invoking anything.
 
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
@@ -22,7 +26,8 @@ const messages = en.notifications.imageUpload
 
 const load = () => import('@/tauri-bridge/upload')
 
-const picgo = { currentUploader: 'picgo', cliScript: '' }
+const picgo = { currentUploader: 'picgo', picgoCorePath: '' }
+const picgoCore = { currentUploader: 'picgoCore', picgoCorePath: '/opt/picgo' }
 
 beforeEach(() => {
   invoke.mockReset()
@@ -60,7 +65,7 @@ describe('normalizeUploadRequest', () => {
     expect(request.base64).toBe('AQID')
     expect(Object.keys(request).sort()).toEqual(['base64', 'fileName'])
     // Decoding proves the transport is real base64, not the byte string itself.
-    expect(atob(request.base64)).toBe('\u0001\u0002\u0003')
+    expect(atob(request.base64)).toBe(String.fromCharCode(1, 2, 3))
   })
 
   it('accepts the byte shapes a bridge serialization can produce', async() => {
@@ -94,17 +99,40 @@ describe('normalizeUploadRequest', () => {
       })
     ).toEqual({ dataUrl: 'data:image/jpeg;base64,AAAA', fileName: 'image.jpg' })
   })
+})
 
-  it('refuses the CLI-script uploader with a localized reason', async() => {
-    const { normalizeUploadRequest } = await load()
+describe('resolveUploadTarget', () => {
+  it('routes the desktop server and the Core command line', async() => {
+    const { resolveUploadTarget } = await load()
+
+    expect(resolveUploadTarget(picgo)).toEqual({ kind: 'desktop' })
+    // The path is trimmed: a stray space must not become part of the command.
+    expect(
+      resolveUploadTarget({ currentUploader: 'picgoCore', picgoCorePath: '  /opt/picgo  ' })
+    ).toEqual({ kind: 'core', corePath: '/opt/picgo' })
+  })
+
+  it('refuses a blank Core path with a localized reason', async() => {
+    const { resolveUploadTarget } = await load()
 
     expect(() =>
-      normalizeUploadRequest({
-        image: '/pics/a.png',
-        isPath: true,
-        preferences: { currentUploader: 'cliScript' }
-      })
+      resolveUploadTarget({ currentUploader: 'picgoCore', picgoCorePath: '   ' })
+    ).toThrow(messages.coreNotConfigured)
+    expect(() => resolveUploadTarget({ currentUploader: 'picgoCore' })).toThrow(
+      messages.coreNotConfigured
+    )
+  })
+
+  it('refuses the retired CLI-script uploader and unknown ids', async() => {
+    const { resolveUploadTarget } = await load()
+
+    expect(() =>
+      resolveUploadTarget({ currentUploader: 'cliScript', cliScript: '/tmp/upload.sh' })
     ).toThrow(messages.unsupported)
+    expect(() => resolveUploadTarget({ currentUploader: 'mystery' })).toThrow(
+      messages.unsupported
+    )
+    expect(() => resolveUploadTarget(undefined)).toThrow(messages.unsupported)
   })
 })
 
@@ -120,7 +148,15 @@ describe('uploadErrorMessage', () => {
       'invalidUrl',
       'authRequired',
       'unsupportedSource',
-      'writeFailed'
+      'writeFailed',
+      'coreNotConfigured',
+      'coreNotReady',
+      'coreNotExecutable',
+      'coreSpawnFailed',
+      'coreTimeout',
+      'coreExit',
+      'coreNoUrl',
+      'coreConfig'
     ] as const
 
     for (const code of codes) {
@@ -174,7 +210,7 @@ describe('invoke-backed uploader', () => {
     expect(invoke).toHaveBeenCalledWith('picgo_status', undefined)
   })
 
-  it('uploads through picgo_upload with the normalized request', async() => {
+  it('uploads through picgo_upload for the desktop server', async() => {
     invoke.mockResolvedValueOnce('https://cdn.example/pic.png')
     const { uploadImage } = await load()
 
@@ -191,12 +227,66 @@ describe('invoke-backed uploader', () => {
     })
   })
 
+  it('uploads through picgo_core_upload with the snapshotted core path', async() => {
+    invoke.mockResolvedValueOnce('https://cdn.example/core.png')
+    const { uploadImage } = await load()
+
+    const url = await uploadImage({
+      pathname: '/notes/a.md',
+      image: '/pics/pic.png',
+      isPath: true,
+      preferences: picgoCore
+    })
+
+    expect(url).toBe('https://cdn.example/core.png')
+    expect(invoke).toHaveBeenCalledWith('picgo_core_upload', {
+      corePath: '/opt/picgo',
+      request: { path: '/pics/pic.png', fileName: 'pic.png' }
+    })
+  })
+
+  it('refuses a Core upload with no path before invoking anything', async() => {
+    const { uploadImage } = await load()
+
+    await expect(
+      uploadImage({
+        image: '/pics/a.png',
+        isPath: true,
+        preferences: { currentUploader: 'picgoCore', picgoCorePath: '' }
+      })
+    ).rejects.toThrow(messages.coreNotConfigured)
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
   it('returns the URL from picgo_test_upload', async() => {
     invoke.mockResolvedValueOnce('https://cdn.example/test.png')
     const { picgoTestUpload } = await load()
 
     await expect(picgoTestUpload()).resolves.toBe('https://cdn.example/test.png')
     expect(invoke).toHaveBeenCalledWith('picgo_test_upload', undefined)
+  })
+
+  it('probes PicGo-Core through picgo_core_probe', async() => {
+    invoke.mockResolvedValueOnce({ status: 'ready', version: 'picgo/1.8.0' })
+    const { picgoCoreProbe } = await load()
+
+    await expect(picgoCoreProbe('/opt/picgo')).resolves.toEqual({
+      status: 'ready',
+      version: 'picgo/1.8.0'
+    })
+    expect(invoke).toHaveBeenCalledWith('picgo_core_probe', { path: '/opt/picgo' })
+  })
+
+  it('uploads the test image through picgo_core_test_upload', async() => {
+    invoke.mockResolvedValueOnce('https://cdn.example/core-test.png')
+    const { picgoCoreTestUpload } = await load()
+
+    await expect(picgoCoreTestUpload('/opt/picgo')).resolves.toBe(
+      'https://cdn.example/core-test.png'
+    )
+    expect(invoke).toHaveBeenCalledWith('picgo_core_test_upload', {
+      corePath: '/opt/picgo'
+    })
   })
 
   it('localizes a rejected invoke instead of leaking the raw object', async() => {
@@ -206,12 +296,24 @@ describe('invoke-backed uploader', () => {
     await expect(picgoTestUpload()).rejects.toThrow(messages.authRequired)
   })
 
-  it('does not invoke anything for an unsupported uploader', async() => {
+  it('does not invoke anything for a retired uploader', async() => {
     const { uploadImage } = await load()
 
     await expect(
       uploadImage({ image: '/pics/a.png', isPath: true, preferences: { currentUploader: 'cliScript' } })
     ).rejects.toThrow(messages.unsupported)
     expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it('opens the native PicGo-Core picker and passes its result through', async() => {
+    const { pickPicgoCorePath } = await load()
+
+    invoke.mockResolvedValueOnce('/opt/picgo')
+    await expect(pickPicgoCorePath()).resolves.toBe('/opt/picgo')
+    expect(invoke).toHaveBeenCalledWith('pick_picgo_core_path', undefined)
+
+    // Cancelling the dialog is a normal outcome, not an error.
+    invoke.mockResolvedValueOnce(null)
+    await expect(pickPicgoCorePath()).resolves.toBeNull()
   })
 })

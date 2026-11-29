@@ -9,7 +9,11 @@ export interface UploaderService {
   agreedToLegalNotices: boolean
 }
 
-export type UploaderServiceId = 'picgo' | 'cliScript'
+export type UploaderServiceId = 'picgo' | 'picgoCore'
+
+/** Uploader ids written by older builds: read for migration, never offered. */
+export const LEGACY_UPLOADER_IDS = ['cliScript'] as const
+export type LegacyUploaderId = (typeof LEGACY_UPLOADER_IDS)[number]
 
 export const isValidService = (name: string): boolean => {
   return Object.prototype.hasOwnProperty.call(getServices(), name)
@@ -24,11 +28,11 @@ const getServices = (): Record<UploaderServiceId, UploaderService> => ({
     agreedToLegalNotices: true
   },
 
-  cliScript: {
-    name: t('preferences.image.uploader.services.cliScript'),
-    isGdprCompliant: true,
+  picgoCore: {
+    name: t('preferences.image.uploader.services.picgoCore'),
+    isGdprCompliant: false,
     privacyUrl: '',
-    tosUrl: '',
+    tosUrl: 'https://github.com/PicGo/PicGo-Core',
     agreedToLegalNotices: true
   }
 })

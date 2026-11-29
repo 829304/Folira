@@ -67,5 +67,5 @@ export const uploadPreferencesSnapshot = (
   preferences: UploadImagePreferences
 ): UploadImagePreferences => ({
   currentUploader: preferences.currentUploader,
-  cliScript: preferences.cliScript ?? ''
+  picgoCorePath: preferences.picgoCorePath ?? ''
 })

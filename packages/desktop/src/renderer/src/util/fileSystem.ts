@@ -128,6 +128,8 @@ export const persistLocalImageCopy = async(
 
 export interface UploadImagePreferences {
   currentUploader: string
+  picgoCorePath?: string
+  /** Deprecated: the CLI-script uploader is retired; never forwarded. */
   cliScript?: string
 }
 
@@ -137,10 +139,12 @@ export const uploadImage = async(
   preferences: UploadImagePreferences
 ): Promise<unknown> => {
   // Pass only a plain serializable object — the full Pinia $state is a Vue
-  // Proxy which Electron's structured-clone algorithm cannot serialize.
+  // Proxy which Electron's structured-clone algorithm cannot serialize. These
+  // are exactly the keys the uploader decision needs; the retired `cliScript`
+  // value is both unused and never forwarded.
   const ipcPrefs = {
     currentUploader: preferences.currentUploader,
-    cliScript: preferences.cliScript ?? ''
+    picgoCorePath: preferences.picgoCorePath ?? ''
   }
   const isPath = typeof image === 'string'
   if (isPath) {

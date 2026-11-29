@@ -1,9 +1,15 @@
 // The image uploader crosses three boundaries: `util/fileSystem.uploadImage`
 // builds a renderer-side payload, the Rust command accepts one transport per
 // request (a path, a data URL or base64 bytes), and a failure has to reach the
-// editor as a localized message rather than a raw backend object. Normalization
-// and error mapping live here, outside the bridge installer, so both the
-// installer and the unit tests can use them without booting the whole renderer.
+// editor as a localized message rather than a raw backend object. Normalization,
+// uploader routing and error mapping live here, outside the bridge installer, so
+// both the installer and the unit tests can use them without booting the whole
+// renderer.
+//
+// Two uploaders exist: the PicGo desktop app's local HTTP server ("picgo") and
+// the PicGo-Core command line ("picgoCore"). The CLI-script uploader from the
+// Electron build is retired; a stored `cliScript` value is refused rather than
+// executed, and the store migrates it once when the user data file is read.
 
 import { invoke } from '@tauri-apps/api/core'
 import pathe from 'pathe'
@@ -11,8 +17,30 @@ import { t } from '@/i18n'
 
 export interface UploadPreferences {
   currentUploader: string
+  picgoCorePath?: string
+  /** Deprecated: kept only so older callers keep compiling. Never forwarded. */
   cliScript?: string
 }
+
+export type PicgoCoreProbeStatus =
+  | 'ready'
+  | 'pathInvalid'
+  | 'runtimeMissing'
+  | 'unsupportedVersion'
+
+/** What probing a chosen PicGo-Core executable found. */
+export interface PicgoCoreProbe {
+  status: PicgoCoreProbeStatus
+  /** Version reported by a ready executable. */
+  version?: string
+  /** Diagnostic suffix; shown under a failure, never used as the whole message. */
+  detail?: string
+}
+
+/** Which backend command satisfies one upload request. */
+export type UploadTarget =
+  | { kind: 'desktop' }
+  | { kind: 'core'; corePath: string }
 
 interface RendererUploadRequest {
   pathname?: string
@@ -58,7 +86,15 @@ const KNOWN_ERROR_CODES = [
   'invalidUrl',
   'authRequired',
   'unsupportedSource',
-  'writeFailed'
+  'writeFailed',
+  'coreNotConfigured',
+  'coreNotReady',
+  'coreNotExecutable',
+  'coreSpawnFailed',
+  'coreTimeout',
+  'coreExit',
+  'coreNoUrl',
+  'coreConfig'
 ] as const
 
 type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number]
@@ -121,16 +157,14 @@ export const bytesToBase64 = (bytes: Uint8Array): string => {
  * `image` is a path string, a data URL string or a File (from `util/fileSystem`,
  * which forwards File bytes as a Uint8Array). Anything else would be sent as a
  * shape the Rust side cannot read, so it is rejected here with a message the
- * editor can show.
+ * editor can show. Which uploader receives the request is decided separately by
+ * `resolveUploadTarget`.
  */
 export const normalizeUploadRequest = (request: unknown): PicgoUploadRequest => {
   if (!request || typeof request !== 'object') {
     throw new Error(t('notifications.imageUpload.generic'))
   }
   const input = request as RendererUploadRequest
-  if (input.preferences?.currentUploader !== 'picgo') {
-    throw new Error(t('notifications.imageUpload.unsupported'))
-  }
 
   const image = input.image
   if (typeof image === 'string') {
@@ -191,13 +225,55 @@ const invokeUpload = async<T>(command: string, args?: Record<string, unknown>): 
   }
 }
 
+/**
+ * Route one upload to the uploader the caller asked for.
+ *
+ * The preference is read synchronously, from the snapshot the image task took
+ * when it started: a document can change its uploader in the settings window
+ * while an upload is in flight, and that change belongs to the next image. A
+ * retired or unknown id is refused here rather than executed.
+ */
+export const resolveUploadTarget = (preferences?: UploadPreferences): UploadTarget => {
+  const uploader = preferences?.currentUploader
+  if (uploader === 'picgo') return { kind: 'desktop' }
+  if (uploader === 'picgoCore') {
+    const corePath = preferences?.picgoCorePath?.trim() ?? ''
+    if (!corePath) throw new Error(t('notifications.imageUpload.coreNotConfigured'))
+    return { kind: 'core', corePath }
+  }
+  throw new Error(t('notifications.imageUpload.unsupported'))
+}
+
 export const uploadImage = async(request: unknown): Promise<string> => {
-  // Normalization runs first: an unsupported uploader must not reach invoke and
+  // Normalization runs first: an unsupported source must not reach invoke and
   // must throw the localized reason it built.
   const normalized = normalizeUploadRequest(request)
+  const target = resolveUploadTarget((request as RendererUploadRequest).preferences)
+  if (target.kind === 'core') {
+    return invokeUpload<string>('picgo_core_upload', {
+      corePath: target.corePath,
+      request: normalized
+    })
+  }
   return invokeUpload<string>('picgo_upload', { request: normalized })
 }
 
 export const picgoStatus = (): Promise<PicgoStatus> => invokeUpload<PicgoStatus>('picgo_status')
 
 export const picgoTestUpload = (): Promise<string> => invokeUpload<string>('picgo_test_upload')
+
+export const picgoCoreProbe = (path: string): Promise<PicgoCoreProbe> =>
+  invokeUpload<PicgoCoreProbe>('picgo_core_probe', { path })
+
+export const picgoCoreTestUpload = (corePath: string): Promise<string> =>
+  invokeUpload<string>('picgo_core_test_upload', { corePath })
+
+/**
+ * Open the native picker for the PicGo-Core executable.
+ *
+ * The shell records the choice, and only a path picked here in this process may
+ * be probed or uploaded: the backend keeps a process-local "ready" gate that a
+ * path read from disk cannot open. Resolves to `null` when the user cancels.
+ */
+export const pickPicgoCorePath = (): Promise<string | null> =>
+  invokeUpload<string | null>('pick_picgo_core_path')

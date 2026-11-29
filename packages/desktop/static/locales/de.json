@@ -571,7 +571,8 @@
         "scriptConfigSaved": "Skriptkonfiguration gespeichert",
         "services": {
           "picgo": "PicGo",
-          "cliScript": "CLI-Skript"
+          "cliScript": "CLI-Skript",
+          "picgoCore": "PicGo-Core"
         },
         "pleaseInstall": "Bitte installieren",
         "scriptPath": "Skriptpfad",
@@ -591,6 +592,28 @@
           "checking": "Checking PicGo's local server…",
           "refresh": "Check again",
           "testUpload": "Test upload"
+        },
+        "picgoCore": {
+          "title": "PicGo-Core-Befehlszeile",
+          "description": "Mit der PicGo-Core-CLI hochladen. Die App startet die gewählte ausführbare Datei und nutzt den in PicGo-Core eingerichteten Bilderhoster.",
+          "pathLabel": "Pfad zur ausführbaren Datei",
+          "pathPlaceholder": "Pfad zur ausführbaren picgo-Datei",
+          "choose": "Auswählen…",
+          "detect": "Prüfen",
+          "detecting": "Wird geprüft…",
+          "stateUnconfigured": "Kein PicGo-Core-Programm konfiguriert",
+          "stateNotChecked": "Pfad gesetzt – zum Prüfen „Prüfen“ wählen",
+          "statePathInvalid": "Dieser Pfad ist kein nutzbares PicGo-Core-Programm",
+          "stateRuntimeMissing": "Node.js wurde nicht gefunden, PicGo-Core kann nicht starten",
+          "stateUnsupportedVersion": "Diese PicGo-Core-Version wird nicht unterstützt",
+          "stateReady": "PicGo-Core ist bereit",
+          "version": "Version: {version}",
+          "executableFilter": "PicGo-Core-Programm",
+          "configGuideTitle": "Bilderhoster einrichten",
+          "configGuide": "Führe im Terminal „picgo set uploader“ aus oder bearbeite ~/.picgo/config.json, um den Bilderhoster zu wählen. S3, R2 und MinIO werden über PicGo-Uploader-Plugins unterstützt.",
+          "configGuideHint": "Dieses Fenster wählt nur das Programm; Uploads nutzen den in PicGo-Core eingerichteten Hoster und seine Plugins.",
+          "stateNeedsSelection": "PicGo-Core muss in dieser Sitzung erneut ausgewählt werden",
+          "needsSelectionHint": "Der gespeicherte Pfad dient nur als Hinweis. Wähle die PicGo-Core-Datei erneut aus, bevor sie geprüft oder verwendet werden kann."
         }
       },
       "defaultBehavior": "Standardverhalten nach dem Einfügen oder Ziehen eines Bildes in Folira"
@@ -938,7 +961,7 @@
       "retryFailed": "Retry failed",
       "targetGone": "The document this image belongs to is no longer open",
       "localFallbackFailed": "Could not save the image beside the document",
-      "unsupported": "This image uploader is not available in this build. Configure PicGo instead.",
+      "unsupported": "Dieser Bild-Uploader ist in diesem Build nicht verfügbar. Konfiguriere PicGo oder PicGo-Core.",
       "timeout": "PicGo did not answer in time",
       "notRunning": "PicGo is not running",
       "rejected": "PicGo refused the upload",
@@ -948,7 +971,15 @@
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",
       "unsupportedSource": "This image source is not supported",
-      "writeFailed": "Could not write the image file"
+      "writeFailed": "Could not write the image file",
+      "coreNotConfigured": "PicGo-Core ist nicht konfiguriert",
+      "coreNotExecutable": "Der PicGo-Core-Pfad ist nicht ausführbar",
+      "coreSpawnFailed": "PicGo-Core konnte nicht gestartet werden",
+      "coreTimeout": "PicGo-Core hat nicht rechtzeitig geantwortet",
+      "coreExit": "PicGo-Core wurde mit einem Fehler beendet",
+      "coreNoUrl": "PicGo-Core hat keine Bild-URL zurückgegeben",
+      "coreConfig": "In PicGo-Core ist kein Bilderhoster konfiguriert",
+      "coreNotReady": "Der bestätigte PicGo-Core-Pfad hat sich geändert; erneut prüfen"
     }
   },
   "store": {
