@@ -106,7 +106,9 @@ const KNOWN_ERROR_CODES = [
   'coreTimeout',
   'coreExit',
   'coreNoUrl',
-  'coreConfig'
+  'coreConfig',
+  'coreNetwork',
+  'coreUploadFailed'
 ] as const
 
 type KnownErrorCode = (typeof KNOWN_ERROR_CODES)[number]

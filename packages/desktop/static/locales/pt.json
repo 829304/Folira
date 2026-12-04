@@ -979,7 +979,9 @@
       "coreExit": "O PicGo-Core terminou com erro",
       "coreNoUrl": "O PicGo-Core não retornou nenhuma URL de imagem",
       "coreConfig": "O PicGo-Core não tem serviço de imagens configurado",
-      "coreNotReady": "O caminho verificado do PicGo-Core mudou; detecte-o novamente"
+      "coreNotReady": "O caminho verificado do PicGo-Core mudou; detecte-o novamente",
+      "coreNetwork": "O PicGo-Core não conseguiu alcançar o serviço de imagens (erro de rede)",
+      "coreUploadFailed": "O PicGo-Core relatou um erro de envio"
     }
   },
   "store": {

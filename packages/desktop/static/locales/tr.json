@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core bir hatayla sonlandı",
       "coreNoUrl": "PicGo-Core görsel URL'si döndürmedi",
       "coreConfig": "PicGo-Core içinde görsel barındırıcısı yapılandırılmadı",
-      "coreNotReady": "Doğrulanan PicGo-Core yolu değişti; yeniden algılayın"
+      "coreNotReady": "Doğrulanan PicGo-Core yolu değişti; yeniden algılayın",
+      "coreNetwork": "PicGo-Core görsel barındırıcısına ulaşamadı (ağ hatası)",
+      "coreUploadFailed": "PicGo-Core bir yükleme hatası bildirdi"
     }
   },
   "store": {

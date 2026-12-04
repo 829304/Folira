@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core s'est arrêté sur une erreur",
       "coreNoUrl": "PicGo-Core n'a renvoyé aucune URL d'image",
       "coreConfig": "Aucun hébergement d'images n'est configuré dans PicGo-Core",
-      "coreNotReady": "Le chemin PicGo-Core vérifié a changé ; relancez la détection"
+      "coreNotReady": "Le chemin PicGo-Core vérifié a changé ; relancez la détection",
+      "coreNetwork": "PicGo-Core n'a pas pu joindre l'hébergement d'images (erreur réseau)",
+      "coreUploadFailed": "PicGo-Core a signalé une erreur de téléversement"
     }
   },
   "store": {

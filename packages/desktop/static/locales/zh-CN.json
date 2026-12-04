@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core 异常退出",
       "coreNoUrl": "PicGo-Core 没有返回图片地址",
       "coreConfig": "PicGo-Core 未配置图床",
-      "coreNotReady": "已验证的 PicGo-Core 路径已变化，请重新检测"
+      "coreNotReady": "已验证的 PicGo-Core 路径已变化，请重新检测",
+      "coreNetwork": "PicGo-Core 无法连接图床（网络错误）",
+      "coreUploadFailed": "PicGo-Core 报告了上传错误"
     }
   },
   "store": {

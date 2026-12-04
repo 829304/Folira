@@ -156,7 +156,9 @@ describe('uploadErrorMessage', () => {
       'coreTimeout',
       'coreExit',
       'coreNoUrl',
-      'coreConfig'
+      'coreConfig',
+      'coreNetwork',
+      'coreUploadFailed'
     ] as const
 
     for (const code of codes) {

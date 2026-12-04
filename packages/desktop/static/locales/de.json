@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core wurde mit einem Fehler beendet",
       "coreNoUrl": "PicGo-Core hat keine Bild-URL zurückgegeben",
       "coreConfig": "In PicGo-Core ist kein Bilderhoster konfiguriert",
-      "coreNotReady": "Der bestätigte PicGo-Core-Pfad hat sich geändert; erneut prüfen"
+      "coreNotReady": "Der bestätigte PicGo-Core-Pfad hat sich geändert; erneut prüfen",
+      "coreNetwork": "PicGo-Core konnte den Bilderhoster nicht erreichen (Netzwerkfehler)",
+      "coreUploadFailed": "PicGo-Core meldete einen Uploadfehler"
     }
   },
   "store": {

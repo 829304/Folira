@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core exited with an error",
       "coreNoUrl": "PicGo-Core returned no image URL",
       "coreConfig": "PicGo-Core has no image host configured",
-      "coreNotReady": "The verified PicGo-Core path changed; detect it again"
+      "coreNotReady": "The verified PicGo-Core path changed; detect it again",
+      "coreNetwork": "PicGo-Core could not reach the image host (network error)",
+      "coreUploadFailed": "PicGo-Core reported an upload error"
     }
   },
   "store": {

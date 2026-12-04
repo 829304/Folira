@@ -61,7 +61,18 @@ pulldown-cmark = "0.12"
 # renderer can write preferences/session files, so those cannot authorize image
 # directories after a restart; the DPAPI-sealed record is outside its IPC surface.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+] }
+
+# Direct libc process-group kill and non-blocking pipe reads on Unix; neither
+# may go through a PATH lookup or a blocked reader thread.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 # Runtime for the `#[tokio::test]` fake-server tests in commands/picgo.rs.

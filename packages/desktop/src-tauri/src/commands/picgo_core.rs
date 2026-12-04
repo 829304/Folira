@@ -16,17 +16,27 @@
 // be executed directly, so they go through `cmd.exe /d /s /c` with every
 // argument quoted for cmd's parser; `.exe` files and Unix scripts are started
 // directly. Probes and uploads are time-boxed, and a timeout kills the whole
-// process tree (via the absolute `%SystemRoot%\System32\taskkill.exe`, never a
-// PATH lookup) so no node process is left behind.
+// process tree (via the absolute `%SystemRoot%\System32\taskkill.exe` on
+// Windows, or `libc::kill` on the CLI's own process group on Unix) so no node
+// process is left behind.
 //
 // Nothing here executes a renderer-chosen path: the only Core file that can be
 // probed is the one returned by `pick_picgo_core_path`, and an upload additionally
-// has to match the path and content hash captured by a ready probe.
+// has to match the path and content hash captured by a ready probe. On Windows
+// the probe holds the launcher open read-only (no write/delete sharing) only
+// while it verifies, then releases it, so installs and upgrades are never
+// blocked for the whole app lifetime; each upload reacquires that lock and
+// re-fingerprints before spawning, keeping the lock until the process exits.
+// (`picgo_core_session_status` re-reads the fingerprint without executing, so a
+// stale ready record is reported as not-ready.)
+// (The `.cmd` shim's `node_modules` script is outside the launcher check: the
+// shim is immutable but what it loads is not fingerprinted — residual risk.)
 //
 // Renderer-facing failure codes from this module: coreNotConfigured,
 // coreNotReady, coreNotExecutable, coreSpawnFailed, coreTimeout, coreExit,
-// coreNoUrl, coreConfig. Shared source failures keep the codes from
-// `picgo_shared.rs` (unsupportedSource, writeFailed, invalidUrl, …).
+// coreNoUrl, coreConfig, coreNetwork, coreUploadFailed, authRequired. Shared
+// source failures keep the codes from `picgo_shared.rs` (unsupportedSource,
+// writeFailed, invalidUrl, …).
 
 use super::picgo_shared::{
     authorized_upload_source, excerpt, test_png_request, validate_url, PicgoUploadError,
@@ -38,6 +48,7 @@ use std::ffi::OsStr;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -71,6 +82,16 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 /// (and for the `taskkill` used on timeout).
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// taskkill normally exits in milliseconds; a hung one must not hold the
+/// timeout path open — the direct child kill is the fallback.
+#[cfg(windows)]
+const TASKKILL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// After killing a hung taskkill, give it this long to be reaped. Waiting
+/// unbounded here would turn a hung helper into a hung upload.
+#[cfg(windows)]
+const TASKKILL_REAP_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// Result of the settings-panel probe.
 ///
@@ -249,14 +270,94 @@ fn accept_picked_path(
     Some(canonical)
 }
 
+/// A read-only handle on the verified launcher.
+///
+/// On Windows the handle is opened with `FILE_SHARE_READ` only, so no other
+/// process can open the launcher for writing or rename/delete it while the
+/// handle lives. That is what makes "the file that was verified" and "the file
+/// that will be executed" the same file: replacing the launcher behind the same
+/// path is impossible until the ready record (and every in-flight upload that
+/// cloned this `Arc`) is dropped.
+///
+/// Unix has no std share-mode equivalent; there the before/after fingerprint
+/// checks are the detection, which leaves the documented residual race.
+struct LauncherLock {
+    #[cfg(windows)]
+    handle: std::os::windows::io::RawHandle,
+}
+
+#[cfg(windows)]
+impl Drop for LauncherLock {
+    fn drop(&mut self) {
+        // Closing the last handle is what releases the sharing restriction.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.handle);
+        }
+    }
+}
+
+// The handle is never used after creation except to be closed; sharing it
+// across the registry and upload threads is safe.
+#[cfg(windows)]
+unsafe impl Send for LauncherLock {}
+#[cfg(windows)]
+unsafe impl Sync for LauncherLock {}
+
+impl std::fmt::Debug for LauncherLock {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("LauncherLock")
+    }
+}
+
+/// Open the launcher read-only with no write or delete sharing.
+#[cfg(windows)]
+fn lock_launcher(path: &Path) -> Result<LauncherLock, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+    };
+
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    wide.push(0);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ,
+            FILE_SHARE_READ,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(format!(
+            "cannot lock the PicGo-Core launcher: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(LauncherLock { handle })
+}
+
+#[cfg(not(windows))]
+struct LauncherLock;
+
+#[cfg(not(windows))]
+fn lock_launcher(_path: &Path) -> Result<LauncherLock, String> {
+    Ok(LauncherLock)
+}
+
 /// The path whose probe last came back `ready`, plus the content fingerprint
-/// captured during that probe. An upload re-checks the fingerprint so a file
-/// swapped behind the same path is refused instead of executed.
+/// captured during that probe. No OS handle is stored: the probe releases its
+/// lock on return, so reinstalling/upgrading/removing the CLI is not blocked
+/// for the life of the process. An upload reacquires the share-read lock and
+/// re-checks the fingerprint before spawning.
 struct ReadyCore {
     path: PathBuf,
     fingerprint: u64,
     /// Version reported by the probe; surfaced by `picgo_core_session_status`
-    /// and never re-read, because that command must not execute the CLI.
+    /// only after that command re-verifies the fingerprint (no execution).
     version: String,
 }
 
@@ -264,6 +365,16 @@ struct ReadyCore {
 #[derive(Default)]
 struct ReadyCores {
     record: Mutex<Option<ReadyCore>>,
+}
+
+/// A ready record matched against the renderer's path.
+///
+/// Carries no lock: `upload_with_snapshot` acquires the lock, re-fingerprints
+/// under it, and holds it until the child process has finished.
+#[derive(Debug)]
+struct ReadySnapshot {
+    path: PathBuf,
+    fingerprint: u64,
 }
 
 impl ReadyCores {
@@ -283,19 +394,19 @@ impl ReadyCores {
         }
     }
 
-    /// The version recorded by the probe for this canonical path, if it is the
-    /// verified one. Registry lookup only — the file is not even opened.
-    fn version_for(&self, path: &Path) -> Option<String> {
+    /// The fingerprint and version recorded by the probe for this canonical
+    /// path. Registry lookup only — the caller decides whether to re-read.
+    fn record_for(&self, path: &Path) -> Option<(u64, String)> {
         self.record.lock().ok().and_then(|slot| {
             slot.as_ref()
                 .filter(|record| record.path == path)
-                .map(|record| record.version.clone())
+                .map(|record| (record.fingerprint, record.version.clone()))
         })
     }
 
     /// Resolve the path the renderer supplied, insisting it is still the exact
     /// file the probe verified.
-    fn require(&self, raw: &str) -> Result<PathBuf, PicgoUploadError> {
+    fn require(&self, raw: &str) -> Result<ReadySnapshot, PicgoUploadError> {
         let path = raw.trim();
         if path.is_empty() {
             return Err(PicgoUploadError::new(
@@ -309,7 +420,7 @@ impl ReadyCores {
                 format!("the PicGo-Core path cannot be opened: {error}"),
             )
         })?;
-        let Some((ready_path, ready_fingerprint)) = self.record.lock().ok().and_then(|slot| {
+        let Some((ready_path, fingerprint)) = self.record.lock().ok().and_then(|slot| {
             slot.as_ref()
                 .map(|record| (record.path.clone(), record.fingerprint))
         }) else {
@@ -327,20 +438,43 @@ impl ReadyCores {
                 ),
             ));
         }
-        let fingerprint = content_fingerprint(&canonical).map_err(|error| {
-            PicgoUploadError::new(
-                "coreNotReady",
-                format!("cannot re-read the verified PicGo-Core file: {error}"),
-            )
-        })?;
-        if fingerprint != ready_fingerprint {
-            return Err(PicgoUploadError::new(
-                "coreNotReady",
-                "the PicGo-Core file changed after it was probed; probe it again",
-            ));
-        }
-        Ok(canonical)
+        Ok(ReadySnapshot {
+            path: canonical,
+            fingerprint,
+        })
     }
+}
+
+/// Run one upload for a snapshot: acquire the launcher lock, verify the bytes
+/// under it, spawn while holding it, and release it after the process ends.
+///
+/// This is also the upload path's testable core: the probe released its lock, so
+/// a launcher replaced after the probe is caught here as `coreNotReady` instead
+/// of being executed.
+fn upload_with_snapshot(
+    snapshot: &ReadySnapshot,
+    image_path: &str,
+    timeout: Duration,
+) -> Result<String, PicgoUploadError> {
+    let _lock = lock_launcher(&snapshot.path).map_err(|detail| {
+        PicgoUploadError::new(
+            "coreNotReady",
+            format!("cannot lock the PicGo-Core launcher for upload: {detail}"),
+        )
+    })?;
+    let current = content_fingerprint(&snapshot.path).map_err(|error| {
+        PicgoUploadError::new(
+            "coreNotReady",
+            format!("cannot re-read the verified PicGo-Core file: {error}"),
+        )
+    })?;
+    if current != snapshot.fingerprint {
+        return Err(PicgoUploadError::new(
+            "coreNotReady",
+            "the PicGo-Core file changed after it was probed; probe it again",
+        ));
+    }
+    run_upload_process(&snapshot.path, image_path, timeout)
 }
 
 fn ready_cores() -> &'static ReadyCores {
@@ -422,14 +556,19 @@ pub async fn picgo_core_upload(
     core_path: String,
 ) -> Result<String, PicgoUploadError> {
     // The gate runs before any temp file is created: an unverified executable
-    // must not get as far as being handed an image path.
+    // must not get as far as being handed an image path. `core` also holds a
+    // reference to the Windows read lock for the whole upload.
     let core = ready_cores().require(&core_path)?;
     let source = authorized_upload_source(&app, &request)?;
     // Blocking child-process management is kept off the async worker. The
     // source — and any decoded temp file — lives inside the closure until the
-    // child has finished reading it.
+    // child has finished reading it, and `core` stays alive there so the
+    // launcher handle is held while the process is spawned and runs.
     tauri::async_runtime::spawn_blocking(move || {
-        run_upload_process(&core, &source.path, UPLOAD_TIMEOUT)
+        // The probe released its lock; the upload reacquires it, re-fingerprints
+        // the launcher under the lock (temp-source prep may have taken a
+        // moment), and holds it until the child process has finished.
+        upload_with_snapshot(&core, &source.path, UPLOAD_TIMEOUT)
     })
     .await
     .map_err(|_| {
@@ -452,13 +591,23 @@ pub async fn picgo_core_test_upload(
 
 /// Report what the picker and the probe already established for a path.
 ///
-/// Read-only and side-effect free: it canonicalizes the argument and looks up
-/// both process-global registries. The executable is never started, and the
-/// file is not opened (the version comes from the probe's record). The panel
-/// uses this to recover its state after a window rebuild in the same process.
+/// Read-only and side-effect free: it canonicalizes the argument, looks up both
+/// process-global registries, and re-reads the launcher's fingerprint before
+/// claiming `ready` (so a changed launcher is reported stale). The executable
+/// is never started. The fingerprint read is filesystem work, so the whole
+/// check runs off the command thread; the JS invoke contract is unchanged.
+/// The panel uses this to recover its state after a window rebuild.
 #[tauri::command]
-pub fn picgo_core_session_status(path: String) -> PicgoCoreSessionStatus {
-    session_status(&path, selected_cores(), ready_cores())
+pub async fn picgo_core_session_status(path: String) -> PicgoCoreSessionStatus {
+    tauri::async_runtime::spawn_blocking(move || {
+        session_status(&path, selected_cores(), ready_cores())
+    })
+    .await
+    .unwrap_or_else(|_| PicgoCoreSessionStatus {
+        selected: false,
+        ready: false,
+        version: None,
+    })
 }
 
 fn session_status(
@@ -473,11 +622,23 @@ fn session_status(
             version: None,
         };
     };
-    let version = ready.version_for(&canonical);
+    let selected = selected.is_selected(&canonical);
+    // The record can be older than the file (the probe releases its lock so a
+    // reinstall can proceed). Re-read the bytes before claiming ready; a
+    // changed/unreadable launcher is reported as selected-but-not-ready.
+    let Some((fingerprint, version)) = ready.record_for(&canonical) else {
+        return PicgoCoreSessionStatus {
+            selected,
+            ready: false,
+            version: None,
+        };
+    };
+    let current = content_fingerprint(&canonical).ok();
+    let fresh = current == Some(fingerprint);
     PicgoCoreSessionStatus {
-        selected: selected.is_selected(&canonical),
-        ready: version.is_some(),
-        version,
+        selected,
+        ready: fresh,
+        version: fresh.then_some(version),
     }
 }
 
@@ -582,7 +743,10 @@ fn classify_upload(run: CoreRun, timeout: Duration) -> Result<String, PicgoUploa
 
     let combined = format!("{stdout}\n{stderr}");
     if let Some(message) = picgo_error_message(&combined) {
-        return Err(PicgoUploadError::new("coreConfig", message));
+        return Err(PicgoUploadError::new(
+            classify_core_error(&message),
+            excerpt(message.trim()),
+        ));
     }
     Err(PicgoUploadError::new(
         "coreNoUrl",
@@ -591,6 +755,61 @@ fn classify_upload(run: CoreRun, timeout: Duration) -> Result<String, PicgoUploa
             excerpt(combined.trim())
         ),
     ))
+}
+
+/// Classify a `[PicGo ERROR]` line the CLI printed while still exiting 0.
+///
+/// The CLI swallows provider errors into its logger, so the only signal is the
+/// text. The buckets map to renderer messages: a login problem is actionable
+/// differently from an unreachable host and from a missing uploader config.
+fn classify_core_error(message: &str) -> &'static str {
+    let lower = message.to_ascii_lowercase();
+    let contains_any = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+    // Sign-in problems only. A bare status code (403/proxy) or a generic
+    // permission failure must not be turned into an authentication prompt.
+    if contains_any(&[
+        "please log in",
+        "log in required",
+        "login required",
+        "unauthorized",
+        "authentication",
+    ]) {
+        return "authRequired";
+    }
+    if contains_any(&[
+        "network",
+        "econnrefused",
+        "econnreset",
+        "etimedout",
+        "enotfound",
+        "eai_again",
+        "getaddrinfo",
+        "dns",
+        "socket",
+        "connection refused",
+        "connection reset",
+        "timed out",
+        "timeout",
+        "proxy",
+        "unreachable",
+        "tls",
+        "certificate",
+    ]) {
+        return "coreNetwork";
+    }
+    // Configuration problems only. "uploader" and "configured" alone are not
+    // enough: "uploader configured but failed" is an ordinary upload failure.
+    if contains_any(&[
+        "not configured",
+        "no uploader",
+        "missing plugin",
+        "cannot find uploader",
+        "no picbed",
+        "please run picgo init",
+    ]) {
+        return "coreConfig";
+    }
+    "coreUploadFailed"
 }
 
 /// Probe an executable and update `ready` with the outcome.
@@ -630,10 +849,41 @@ fn probe_core_with_timeout(
         }
     };
 
+    // Fingerprint the launcher before anything is executed, then pin it. The
+    // Windows lock denies write/delete sharing, so no replacement can land
+    // while the probe or a later upload uses this path; the before/after
+    // fingerprints catch what the lock cannot (Unix, or a race just before the
+    // handle existed).
+    let fingerprint = match content_fingerprint(&canonical) {
+        Ok(fingerprint) => fingerprint,
+        Err(error) => {
+            return probe_failure(
+                ready,
+                PicgoCoreProbeStatus::PathInvalid,
+                None,
+                format!("cannot read the PicGo-Core launcher: {error}"),
+            );
+        }
+    };
+    let launcher_lock = match lock_launcher(&canonical) {
+        Ok(lock) => Arc::new(lock),
+        Err(detail) => {
+            return probe_failure(ready, PicgoCoreProbeStatus::PathInvalid, None, detail)
+        }
+    };
+    if let Some(detail) = launcher_changed(&canonical, fingerprint) {
+        return probe_failure(ready, PicgoCoreProbeStatus::PathInvalid, None, detail);
+    }
+
     let version_run = match run_core(&canonical, kind, &["--version"], timeout) {
         Ok(run) => run,
         Err(error) => return probe_launch_failure(ready, error),
     };
+    // Never trust the bytes the child just ran: verify them again after the
+    // execution, while the lock is still held.
+    if let Some(detail) = launcher_changed(&canonical, fingerprint) {
+        return probe_failure(ready, PicgoCoreProbeStatus::PathInvalid, None, detail);
+    }
     if version_run.timed_out {
         return probe_failure(
             ready,
@@ -700,6 +950,14 @@ fn probe_core_with_timeout(
         Ok(run) => run,
         Err(error) => return probe_launch_failure(ready, error),
     };
+    if let Some(detail) = launcher_changed(&canonical, fingerprint) {
+        return probe_failure(
+            ready,
+            PicgoCoreProbeStatus::PathInvalid,
+            Some(display),
+            detail,
+        );
+    }
     if help_run.timed_out {
         return probe_failure(
             ready,
@@ -730,24 +988,28 @@ fn probe_core_with_timeout(
         );
     }
 
-    // Capture the file's bytes now, so an upload can notice a replacement
-    // between this probe and the moment it would execute it.
-    let fingerprint = match content_fingerprint(&canonical) {
-        Ok(fingerprint) => fingerprint,
-        Err(error) => {
-            return probe_failure(
-                ready,
-                PicgoCoreProbeStatus::PathInvalid,
-                Some(display),
-                format!("cannot read the PicGo-Core file: {error}"),
-            );
-        }
-    };
+    // The probe is done verifying: release the share-read lock so the CLI can
+    // be upgraded or removed while it sits in the settings; uploads reacquire
+    // the lock themselves and hold it only for their process.
+    drop(launcher_lock);
     ready.remember(&canonical, fingerprint, &display);
     PicgoCoreProbe {
         status: PicgoCoreProbeStatus::Ready,
         version: Some(display),
         detail: None,
+    }
+}
+
+/// `None` when the launcher still hashes to `expected`; otherwise the
+/// `pathInvalid` detail. The message matters: the settings panel shows it.
+fn launcher_changed(path: &Path, expected: u64) -> Option<String> {
+    match content_fingerprint(path) {
+        Ok(fingerprint) if fingerprint == expected => None,
+        Ok(_) => Some(
+            "the PicGo-Core launcher changed while it was being verified; probe it again"
+                .to_string(),
+        ),
+        Err(error) => Some(format!("cannot re-read the PicGo-Core launcher: {error}")),
     }
 }
 
@@ -966,52 +1228,236 @@ fn launch_error(error: std::io::Error) -> CoreLaunchError {
     }
 }
 
-/// A child pipe being read on a background thread.
-struct Drain {
-    /// Shared so output already read is available even when [`DRAIN_TIMEOUT`]
-    /// expires before the pipe reaches EOF.
-    data: Arc<Mutex<Vec<u8>>>,
-    done: mpsc::Receiver<()>,
+/// One child pipe that can be drained without ever blocking its thread.
+///
+/// A blocking `read` cannot be woken when the child exits but a grandchild
+/// inherited the pipe; the thread would stay parked until that orphan closes
+/// it. Polling for readable data instead lets the drain thread notice the
+/// `stop` flag within one [`POLL_INTERVAL`], exit, and close its handle.
+trait DrainPipe: std::io::Read + Send + 'static {
+    /// Put the pipe into the mode [`DrainPipe::wait_available`] expects.
+    fn prepare(&mut self) -> std::io::Result<()>;
+    /// Whether a read would return data now. `Err` means the pipe is gone.
+    fn wait_available(&self) -> std::io::Result<bool>;
 }
 
-/// Read a child pipe to EOF on its own thread, keeping at most [`OUTPUT_CAP`]
-/// bytes. Draining after the cap matters: a full pipe would stall the child
-/// into the timeout.
-fn spawn_drain<R: std::io::Read + Send + 'static>(mut reader: R) -> Drain {
+#[cfg(windows)]
+impl DrainPipe for std::process::ChildStdout {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        peek_windows_pipe(self)
+    }
+}
+
+#[cfg(windows)]
+impl DrainPipe for std::process::ChildStderr {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        peek_windows_pipe(self)
+    }
+}
+
+#[cfg(windows)]
+fn peek_windows_pipe(pipe: &impl std::os::windows::io::AsRawHandle) -> std::io::Result<bool> {
+    let mut available: u32 = 0;
+    let ok = unsafe {
+        windows_sys::Win32::System::Pipes::PeekNamedPipe(
+            pipe.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            &mut available,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        // Broken/closed pipe: no writer ends left, so the drain is finished.
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(available > 0)
+}
+
+#[cfg(unix)]
+impl DrainPipe for std::process::ChildStdout {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        set_nonblocking(self.as_raw_fd())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(unix)]
+impl DrainPipe for std::process::ChildStderr {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        set_nonblocking(self.as_raw_fd())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// Fallback for non-desktop targets with no non-blocking pipe support; only the
+/// stop check between reads is available there.
+#[cfg(not(any(windows, unix)))]
+impl DrainPipe for std::process::ChildStdout {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+impl DrainPipe for std::process::ChildStderr {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(unix)]
+fn set_nonblocking(fd: std::os::unix::io::RawFd) -> std::io::Result<()> {
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+impl DrainPipe for std::fs::File {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        peek_windows_pipe(self)
+    }
+}
+
+#[cfg(unix)]
+impl DrainPipe for std::fs::File {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        use std::os::unix::io::AsRawFd;
+        set_nonblocking(self.as_raw_fd())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
+impl DrainPipe for std::fs::File {
+    fn prepare(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn wait_available(&self) -> std::io::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// A child pipe being drained on a background thread.
+struct Drain {
+    /// Shared so output already read is available even if the drain is stopped.
+    data: Arc<Mutex<Vec<u8>>>,
+    /// Set by the owner once the child is gone; makes the reader exit promptly.
+    stop: Arc<AtomicBool>,
+    done: mpsc::Receiver<()>,
+    thread: std::thread::JoinHandle<()>,
+}
+
+/// Drain a child pipe on its own thread, keeping at most [`OUTPUT_CAP`] bytes.
+/// Draining after the cap matters: a full pipe would stall the child into the
+/// timeout.
+fn spawn_drain<R: DrainPipe>(mut reader: R) -> Drain {
     let data = Arc::new(Mutex::new(Vec::new()));
     let buffer = Arc::clone(&data);
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
     let (sender, done) = mpsc::channel();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
+        let _ = reader.prepare();
         let mut chunk = [0u8; 8192];
         loop {
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(read) => {
-                    if let Ok(mut kept) = buffer.lock() {
-                        if kept.len() < OUTPUT_CAP {
-                            let room = OUTPUT_CAP - kept.len();
-                            kept.extend_from_slice(&chunk[..read.min(room)]);
+            match reader.wait_available() {
+                Ok(true) => match reader.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(read) => {
+                        if let Ok(mut kept) = buffer.lock() {
+                            if kept.len() < OUTPUT_CAP {
+                                let room = OUTPUT_CAP - kept.len();
+                                kept.extend_from_slice(&chunk[..read.min(room)]);
+                            }
                         }
                     }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        if thread_stop.load(Ordering::Acquire) {
+                            break;
+                        }
+                        std::thread::sleep(POLL_INTERVAL);
+                    }
+                    Err(_) => break,
+                },
+                Ok(false) => {
+                    if thread_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    std::thread::sleep(POLL_INTERVAL);
                 }
                 Err(_) => break,
             }
         }
         // The receiver may already be gone when the drain timed out; that is
-        // not an error, the thread simply finishes here.
+        // not an error, the thread simply finishes (and closes its pipe handle).
         let _ = sender.send(());
     });
-    Drain { data, done }
+    Drain {
+        data,
+        stop,
+        done,
+        thread,
+    }
 }
 
-/// Wait until `deadline` for the reader thread, then return what it collected.
-/// Returns whether the pipe was still open (likely an orphan holding it).
+/// Stop the drain, wait for the thread at most until `deadline`, then return
+/// what it collected. Returns whether the reader was still busy at the bound.
+///
+/// Stopping first is what releases an inherited pipe: the thread exits and drops
+/// its handle instead of staying blocked on an orphan's write end.
 fn finish_drain(drain: Option<Drain>, deadline: Instant) -> (Vec<u8>, bool) {
     let Some(drain) = drain else {
         return (Vec::new(), false);
     };
+    drain.stop.store(true, Ordering::Release);
     let remaining = deadline.saturating_duration_since(Instant::now());
     let stalled = drain.done.recv_timeout(remaining).is_err();
+    if !stalled {
+        // The reader already signalled completion, so this returns immediately.
+        let _ = drain.thread.join();
+    }
     let data = drain
         .data
         .lock()
@@ -1044,6 +1490,76 @@ fn taskkill_program() -> Result<PathBuf, String> {
     taskkill_program_from(std::env::var_os("SystemRoot").as_deref())
 }
 
+/// Poll for the child to exit, at most until `timeout` elapses.
+///
+/// Returns `true` when it was reaped, `false` when the wait bound expired; used
+/// after killing a hung helper so cleanup can never hang the caller either.
+#[cfg(windows)]
+fn reap_bounded(child: &mut Child, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return true,
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    return false;
+                }
+                std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+            }
+            // The process can no longer be observed; treat it as gone.
+            Err(_) => return true,
+        }
+    }
+}
+
+/// Run taskkill with a bounded wait; a hung taskkill is reported, not waited on.
+#[cfg(windows)]
+fn run_taskkill(program: &Path, pid: u32, timeout: Duration) -> Result<(), String> {
+    use std::os::windows::process::CommandExt as _;
+    let mut taskkill = Command::new(program);
+    taskkill
+        .args(["/T", "/F", "/PID", &pid.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    let mut child = taskkill
+        .spawn()
+        .map_err(|error| format!("cannot run taskkill.exe: {error}"))?;
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(status)) => return Err(format!("taskkill exited with {status}")),
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let reaped = reap_bounded(&mut child, TASKKILL_REAP_TIMEOUT);
+                    return Err(if reaped {
+                        format!(
+                            "taskkill did not finish within {} seconds; used the direct child kill",
+                            timeout.as_secs()
+                        )
+                    } else {
+                        format!(
+                            "taskkill did not finish within {} seconds and could not be reaped; used the direct child kill",
+                            timeout.as_secs()
+                        )
+                    });
+                }
+                std::thread::sleep(POLL_INTERVAL.min(deadline - now));
+            }
+            Err(error) => {
+                let _ = child.kill();
+                let _ = reap_bounded(&mut child, TASKKILL_REAP_TIMEOUT);
+                return Err(format!("cannot wait for taskkill.exe: {error}"));
+            }
+        }
+    }
+}
+
 /// Kill the child and everything it started.
 ///
 /// Returns a warning when the tree could not be killed completely; the caller
@@ -1053,20 +1569,10 @@ fn kill_tree(child: &mut Child) -> Option<String> {
     let mut warning = None;
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt as _;
         match taskkill_program() {
             Ok(program) => {
-                let mut taskkill = Command::new(program);
-                taskkill
-                    .args(["/T", "/F", "/PID", &pid.to_string()])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .creation_flags(CREATE_NO_WINDOW);
-                match taskkill.status() {
-                    Ok(status) if status.success() => {}
-                    Ok(status) => warning = Some(format!("taskkill exited with {status}")),
-                    Err(error) => warning = Some(format!("cannot run taskkill.exe: {error}")),
+                if let Err(detail) = run_taskkill(&program, pid, TASKKILL_TIMEOUT) {
+                    warning = Some(detail);
                 }
             }
             Err(error) => warning = Some(error),
@@ -1075,19 +1581,17 @@ fn kill_tree(child: &mut Child) -> Option<String> {
     #[cfg(unix)]
     {
         // The CLI is the leader of its own process group (see core_command), so
-        // the negative pid reaches node and anything it spawned. `kill` is a
-        // system utility; unlike taskkill there is no single absolute path
-        // across the supported Unix desktops.
-        match Command::new("kill")
-            .args(["-KILL", &format!("-{pid}")])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-        {
-            Ok(status) if status.success() => {}
-            Ok(status) => warning = Some(format!("kill exited with {status}")),
-            Err(error) => warning = Some(format!("cannot run kill: {error}")),
+        // the negative pid reaches node and anything it spawned. libc is used
+        // directly: no PATH lookup can redirect a "kill" to another program.
+        let pid = pid as i32;
+        if pid > 0 {
+            let result = unsafe { libc::kill(-pid, libc::SIGKILL) };
+            if result != 0 {
+                warning = Some(format!(
+                    "cannot kill the PicGo-Core process group: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
         }
     }
     let _ = child.kill();
@@ -1357,6 +1861,55 @@ mod tests {
         std::fs::read_to_string(dir.join("executions.txt"))
             .map(|text| text.lines().count())
             .unwrap_or(0)
+    }
+
+    /// A pipe whose write end the test keeps open, to model an orphan.
+    #[cfg(windows)]
+    fn test_pipe() -> (std::fs::File, std::fs::File) {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::HANDLE;
+        let mut read: HANDLE = std::ptr::null_mut();
+        let mut write: HANDLE = std::ptr::null_mut();
+        let ok = unsafe {
+            windows_sys::Win32::System::Pipes::CreatePipe(
+                &mut read,
+                &mut write,
+                std::ptr::null(),
+                0,
+            )
+        };
+        assert!(ok != 0, "CreatePipe failed");
+        unsafe {
+            (
+                std::fs::File::from_raw_handle(read),
+                std::fs::File::from_raw_handle(write),
+            )
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_pipe() -> (std::fs::File, std::fs::File) {
+        use std::os::unix::io::FromRawFd;
+        let mut fds = [0i32; 2];
+        let ok = unsafe { libc::pipe(fds.as_mut_ptr()) };
+        assert_eq!(ok, 0, "pipe failed");
+        unsafe {
+            (
+                std::fs::File::from_raw_fd(fds[0]),
+                std::fs::File::from_raw_fd(fds[1]),
+            )
+        }
+    }
+
+    /// A probe-ready CLI whose upload stays alive long enough to inspect the
+    /// launcher lock.
+    fn slow_upload_script() -> (String, String) {
+        (
+            "@echo off\nchcp 65001 >nul\nif \"%~1\"==\"--version\" goto version\nif \"%~1\"==\"upload\" if \"%~2\"==\"--help\" goto help\necho %*> \"%~dp0args.txt\"\nping -n 3 127.0.0.1 >nul\necho [{\"imgUrl\":\"https://cdn.example.com/slow.png\"}]\nexit /b 0\n:version\necho 3.2.0\nexit /b 0\n:help\necho Usage: picgo upload [options] [input...]\necho Options:\necho   --format ^<format^>  output format: pretty ^| json\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  echo 3.2.0\n  exit 0\nfi\nif [ \"$1\" = \"upload\" ] && [ \"$2\" = \"--help\" ]; then\n  echo \"Usage: picgo upload [options] [input...]\"\n  echo \"  --format <format>  output format: pretty | json\"\n  exit 0\nfi\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args.txt\"\nsleep 2\necho '[{\"imgUrl\":\"https://cdn.example.com/slow.png\"}]'\nexit 0\n"
+                .to_string(),
+        )
     }
 
     /// Prints a valid JSON result, then leaves a grandchild holding stdout open.
@@ -1695,20 +2248,127 @@ mod tests {
     }
 
     #[test]
-    fn a_replaced_core_file_is_core_not_ready() {
+    fn an_upload_after_launcher_replacement_is_core_not_ready() {
         let dir = scratch("gate-replaced");
         let scripts = ready_script("3.2.0");
         let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
         let ready = ReadyCores::default();
         let probe = probe_fixture(&core, &ready);
         assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
-        assert!(ready.require(&fixture_path(&core)).is_ok());
+        let snapshot = ready.require(&fixture_path(&core)).expect("ready snapshot");
+        let image = dir.join("image.png");
+        std::fs::write(&image, [1u8]).unwrap();
 
-        // Same path, different bytes: the verified identity is gone.
+        // The probe released its lock, so a reinstall/upgrade may replace the
+        // Launcher without the app blocking it...
         std::fs::write(&core, b"replaced after probing").unwrap();
-        let error = ready.require(&fixture_path(&core)).unwrap_err();
+        // ...but the upload re-fingerprints under a fresh lock and refuses.
+        let error =
+            upload_with_snapshot(&snapshot, &image.to_string_lossy(), Duration::from_secs(5))
+                .unwrap_err();
         assert_eq!(error.code, "coreNotReady");
         assert!(error.detail.contains("changed"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_probe_releases_its_launcher_lock() {
+        let dir = scratch("probe-lock-release");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+
+        // The ready record must not pin the file for the process lifetime:
+        // npm upgrade (`write` handle) and uninstall (`delete`) stay possible.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&core)
+            .expect("the probe kept the launcher lock after returning");
+        std::fs::remove_file(&core).expect("the probe kept the launcher open for delete");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_upload_holds_the_launcher_lock_until_the_process_finishes() {
+        let dir = scratch("upload-lock");
+        let scripts = slow_upload_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        let snapshot = ready.require(&fixture_path(&core)).expect("ready snapshot");
+        let image = dir.join("image.png");
+        std::fs::write(&image, [1u8]).unwrap();
+        let image_path = image.to_string_lossy().into_owned();
+        let worker = std::thread::spawn(move || {
+            upload_with_snapshot(&snapshot, &image_path, Duration::from_secs(20))
+        });
+
+        // The fixture records its arguments first, then sleeps before printing
+        // the URL, so its args file means the upload has started.
+        let args_file = dir.join("args.txt");
+        let started = Instant::now();
+        while !args_file.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(5),
+                "the upload did not start"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(&core)
+                .is_err(),
+            "the launcher was writable while the upload held it"
+        );
+
+        let url = worker
+            .join()
+            .expect("upload thread")
+            .expect("the fake upload succeeds");
+        assert_eq!(url, "https://cdn.example.com/slow.png");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&core)
+            .expect("the upload did not release the launcher lock");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_that_changes_during_the_probe_is_rejected() {
+        let dir = scratch("probe-self-change");
+        let script = "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then\n  printf '#!/bin/sh\\necho changed\\n' > \"$0\"\n  echo 3.2.0\n  exit 0\nfi\necho 'Usage: picgo upload [options] [input...]'\necho '  --format <format>  output format: pretty | json'\nexit 0\n";
+        let core = fixture(&dir, "picgo", "", script);
+        let ready = ReadyCores::default();
+
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::PathInvalid, "{probe:?}");
+        assert!(probe
+            .detail
+            .unwrap()
+            .contains("changed while it was being verified"));
+        assert!(ready.require(&fixture_path(&core)).is_err());
+    }
+
+    #[test]
+    fn drain_threads_exit_when_the_write_end_stays_open() {
+        let (reader, writer) = test_pipe();
+        let drain = spawn_drain(reader);
+        std::thread::sleep(Duration::from_millis(100));
+
+        let started = Instant::now();
+        let (data, stalled) = finish_drain(Some(drain), Instant::now() + DRAIN_TIMEOUT);
+        assert!(!stalled, "the drain reader was still busy at the deadline");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "the drain thread stayed blocked on an open pipe: {:?}",
+            started.elapsed()
+        );
+        assert!(data.is_empty(), "unexpected bytes from an empty pipe");
+        drop(writer);
     }
 
     #[test]
@@ -1818,6 +2478,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn session_status_goes_stale_when_the_launcher_changes() {
+        let dir = scratch("session-stale");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let selected = selected_for(&core);
+        let ready = ReadyCores::default();
+        let probe = probe_core_with_timeout(&fixture_path(&core), &selected, &ready, PROBE_TIMEOUT);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+
+        // The probe released its lock, so the launcher can change; the panel
+        // must not report a ready state for bytes it no longer has.
+        std::fs::write(&core, b"replaced after probing").unwrap();
+        let status = session_status(&fixture_path(&core), &selected, &ready);
+        assert_eq!(
+            status,
+            PicgoCoreSessionStatus {
+                selected: true,
+                ready: false,
+                version: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({ "selected": true, "ready": false })
+        );
+    }
+
     // ---- upload output classification -----------------------------------
 
     #[test]
@@ -1914,6 +2602,79 @@ mod tests {
         let error = classify_upload(run, UPLOAD_TIMEOUT).unwrap_err();
         assert_eq!(error.code, "coreConfig");
         assert!(error.detail.contains("not configured"));
+    }
+
+    fn exit_zero_error_code(message: &str) -> String {
+        let run = core_run(true, Some(0), &format!("[PicGo ERROR]: {message}"), "");
+        classify_upload(run, UPLOAD_TIMEOUT).unwrap_err().code
+    }
+
+    #[test]
+    fn a_login_error_is_reported_as_auth_required() {
+        for message in [
+            "401 Unauthorized",
+            "Request unauthorized: no access to this bucket",
+            "login required, the token has expired",
+            "Please log in",
+            "authentication failed",
+        ] {
+            assert_eq!(exit_zero_error_code(message), "authRequired", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_network_error_is_reported_as_core_network() {
+        for message in [
+            "request failed, reason: connect ECONNREFUSED 127.0.0.1:443",
+            "getaddrinfo ENOTFOUND cdn.example.com",
+            "socket hang up (ETIMEDOUT)",
+            "proxy returned 403",
+        ] {
+            assert_eq!(exit_zero_error_code(message), "coreNetwork", "{message}");
+        }
+    }
+
+    #[test]
+    fn a_missing_plugin_configuration_is_reported_as_core_config() {
+        for message in [
+            "uploader is not configured",
+            "missing plugin: picgo-plugin-github",
+            "no uploader has been selected",
+            "No uploader configured",
+            "no picbed is available",
+        ] {
+            assert_eq!(exit_zero_error_code(message), "coreConfig", "{message}");
+        }
+    }
+
+    #[test]
+    fn ambiguous_uploader_failures_are_not_misclassified() {
+        // Mentioning the uploader (or a permission denied / a status code in a
+        // network message) is not a config or auth signal.
+        for message in [
+            "uploader failed: permission denied",
+            "uploader upload failed",
+            "uploader configured but failed",
+        ] {
+            assert_eq!(
+                exit_zero_error_code(message),
+                "coreUploadFailed",
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unclassified_picgo_error_is_core_upload_failed() {
+        let run = core_run(
+            true,
+            Some(0),
+            "[PicGo ERROR]: something unexpected happened while uploading",
+            "",
+        );
+        let error = classify_upload(run, UPLOAD_TIMEOUT).unwrap_err();
+        assert_eq!(error.code, "coreUploadFailed");
+        assert!(error.detail.contains("something unexpected"));
     }
 
     #[test]
@@ -2047,12 +2808,8 @@ mod tests {
         let elapsed = started.elapsed();
         assert_eq!(url, "https://cdn.example.com/orphan.png");
         assert!(
-            elapsed >= DRAIN_TIMEOUT.saturating_sub(Duration::from_millis(300)),
-            "the drain did not wait for a still-open pipe: {elapsed:?}"
-        );
-        assert!(
-            elapsed < DRAIN_TIMEOUT + Duration::from_secs(2),
-            "an inherited pipe held the upload open past the drain bound: {elapsed:?}"
+            elapsed < Duration::from_secs(1),
+            "an inherited pipe kept a drain thread blocked: {elapsed:?}"
         );
     }
 
@@ -2071,6 +2828,37 @@ mod tests {
         assert!(found.is_absolute());
         assert_eq!(found, fake);
         assert!(taskkill_program_from(None).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hung_taskkill_is_abandoned_after_the_wait_bound() {
+        let dir = scratch("taskkill-timeout");
+        let slow = fixture(
+            &dir,
+            "slow-taskkill",
+            "@echo off\nping -n 4 127.0.0.1 >nul\nexit /b 0\n",
+            "",
+        );
+        let started = Instant::now();
+        let error = run_taskkill(&slow, 424_242, Duration::from_millis(300))
+            .expect_err("a hung taskkill must be reported");
+        assert!(error.contains("did not finish"));
+        // The 300 ms wait is bounded and the post-kill reap is bounded too
+        // (TASKKILL_REAP_TIMEOUT), so the whole call cannot park here.
+        assert!(
+            started.elapsed()
+                < Duration::from_millis(300) + TASKKILL_REAP_TIMEOUT + Duration::from_millis(700),
+            "the taskkill wait was not bounded: {:?}",
+            started.elapsed()
+        );
+
+        let quick = fixture(&dir, "quick-taskkill", "@echo off\nexit /b 0\n", "");
+        run_taskkill(&quick, 424_242, Duration::from_secs(5)).expect("successful taskkill");
+        let failing = fixture(&dir, "failing-taskkill", "@echo off\nexit /b 3\n", "");
+        let error = run_taskkill(&failing, 424_242, Duration::from_secs(5))
+            .expect_err("non-zero taskkill must be reported");
+        assert!(error.contains("exited with"));
     }
 
     #[cfg(windows)]

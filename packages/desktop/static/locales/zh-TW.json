@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core 異常結束",
       "coreNoUrl": "PicGo-Core 沒有回傳圖片位址",
       "coreConfig": "PicGo-Core 未設定圖床",
-      "coreNotReady": "已驗證的 PicGo-Core 路徑已變更，請重新偵測"
+      "coreNotReady": "已驗證的 PicGo-Core 路徑已變更，請重新偵測",
+      "coreNetwork": "PicGo-Core 無法連線圖床（網路錯誤）",
+      "coreUploadFailed": "PicGo-Core 回報了上傳錯誤"
     }
   },
   "store": {

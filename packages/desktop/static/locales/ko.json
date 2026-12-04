@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core가 오류로 종료되었습니다",
       "coreNoUrl": "PicGo-Core가 이미지 URL을 반환하지 않았습니다",
       "coreConfig": "PicGo-Core에 이미지 호스트가 설정되지 않았습니다",
-      "coreNotReady": "확인된 PicGo-Core 경로가 변경되었습니다. 다시 감지하세요"
+      "coreNotReady": "확인된 PicGo-Core 경로가 변경되었습니다. 다시 감지하세요",
+      "coreNetwork": "PicGo-Core가 이미지 호스트에 연결하지 못했습니다(네트워크 오류)",
+      "coreUploadFailed": "PicGo-Core가 업로드 오류를 보고했습니다"
     }
   },
   "store": {

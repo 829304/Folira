@@ -979,7 +979,9 @@
       "coreExit": "PicGo-Core がエラーで終了しました",
       "coreNoUrl": "PicGo-Core が画像 URL を返しませんでした",
       "coreConfig": "PicGo-Core に画像ホストが設定されていません",
-      "coreNotReady": "確認済みの PicGo-Core パスが変わっています。再検出してください"
+      "coreNotReady": "確認済みの PicGo-Core パスが変わっています。再検出してください",
+      "coreNetwork": "PicGo-Core が画像ホストに接続できませんでした（ネットワークエラー）",
+      "coreUploadFailed": "PicGo-Core がアップロードエラーを報告しました"
     }
   },
   "store": {
