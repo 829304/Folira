@@ -1,7 +1,11 @@
 // Pure state helpers for the PicGo-Core panel. The panel itself is thin on
 // purpose, so the parts that decide what the user sees — an empty path, a stale
 // probe, a probe that failed — are unit-testable without mounting Vue.
-import type { PicgoCoreProbe, PicgoCoreProbeStatus } from '@/tauri-bridge/upload'
+import type {
+  PicgoCoreProbe,
+  PicgoCoreProbeStatus,
+  PicgoCoreSessionStatus,
+} from '@/tauri-bridge/upload'
 
 /**
  * The panel's own status: the four probe results plus three states the probe
@@ -55,6 +59,22 @@ export const canTestPicgoCore = (
   !testing &&
   selected &&
   picgoCoreUiStatus(path, probe, checking, selected) === 'ready'
+
+/**
+ * Translate the shell's read-only session status into panel authorization and a
+ * restored probe. A selected ready path gives the panel its ready state without
+ * running the executable; a selected path without a ready probe still lets the
+ * user Detect it. An unselected path stays display-only.
+ */
+export const restoreSelectedSession = (
+  session: PicgoCoreSessionStatus
+): { selected: boolean; probe: PicgoCoreProbe | null } => {
+  if (!session.selected) return { selected: false, probe: null }
+  return {
+    selected: true,
+    probe: session.ready ? { status: 'ready', version: session.version } : null
+  }
+}
 
 export const isPicgoCoreProbeStatus = (value: unknown): value is PicgoCoreProbeStatus =>
   value === 'ready' ||

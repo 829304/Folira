@@ -316,4 +316,18 @@ describe('invoke-backed uploader', () => {
     invoke.mockResolvedValueOnce(null)
     await expect(pickPicgoCorePath()).resolves.toBeNull()
   })
+
+  it('reads the process-local Core session status without executing anything', async() => {
+    invoke.mockResolvedValueOnce({ selected: true, ready: true, version: '3.2.0' })
+    const { picgoCoreSessionStatus } = await load()
+
+    await expect(picgoCoreSessionStatus('/opt/picgo')).resolves.toEqual({
+      selected: true,
+      ready: true,
+      version: '3.2.0'
+    })
+    expect(invoke).toHaveBeenCalledWith('picgo_core_session_status', {
+      path: '/opt/picgo'
+    })
+  })
 })

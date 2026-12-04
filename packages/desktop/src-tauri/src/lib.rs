@@ -277,6 +277,8 @@ pub fn run() {
             commands::picgo_core::picgo_core_probe,
             commands::picgo_core::picgo_core_upload,
             commands::picgo_core::picgo_core_test_upload,
+            // Read-only recovery of the picker/probe state for the panel.
+            commands::picgo_core::picgo_core_session_status,
             // boot
             commands::boot::boot_info,
             commands::boot::load_locale,

@@ -25,6 +25,7 @@ describe('the image uploader bridge', () => {
     expect(uploader).toContain('picgoStatus')
     expect(uploader).toContain('picgoTestUpload')
     expect(uploader).toContain('pickPicgoCorePath')
+    expect(uploader).toContain('picgoCoreSessionStatus')
     expect(uploader).toContain('picgoCoreProbe')
     expect(uploader).toContain('picgoCoreTestUpload')
     // The shape that caused the bug: an async function whose body always throws.
@@ -41,6 +42,7 @@ describe('the image uploader bridge', () => {
     // The picker command authorizes the path for this process; a path loaded
     // from storage is never probed or trusted on its own.
     expect(upload).toContain("invokeUpload<string | null>('pick_picgo_core_path')")
+    expect(upload).toContain("'picgo_core_session_status'")
     // Routing is by the snapshotted id, never by executing the retired script.
     expect(upload).toMatch(/uploader === 'picgo'/)
     expect(upload).toMatch(/uploader === 'picgoCore'/)

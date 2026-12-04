@@ -37,6 +37,18 @@ export interface PicgoCoreProbe {
   detail?: string
 }
 
+/**
+ * What the shell still remembers about this process's picked Core path.
+ *
+ * Read-only snapshot: `selected` says the path came from this process's native
+ * picker, `ready` says its probe succeeded. Neither implies execution now.
+ */
+export interface PicgoCoreSessionStatus {
+  selected: boolean
+  ready: boolean
+  version?: string
+}
+
 /** Which backend command satisfies one upload request. */
 export type UploadTarget =
   | { kind: 'desktop' }
@@ -267,6 +279,18 @@ export const picgoCoreProbe = (path: string): Promise<PicgoCoreProbe> =>
 
 export const picgoCoreTestUpload = (corePath: string): Promise<string> =>
   invokeUpload<string>('picgo_core_test_upload', { corePath })
+
+/**
+ * Read what the shell remembers about the picked Core path.
+ *
+ * Read-only: reports whether this process still holds the path as its selected
+ * one and whether its probe is still ready. It never executes the executable,
+ * so reopening settings can restore the panel without spawning anything.
+ */
+export const picgoCoreSessionStatus = (
+  path: string
+): Promise<PicgoCoreSessionStatus> =>
+  invokeUpload<PicgoCoreSessionStatus>('picgo_core_session_status', { path })
 
 /**
  * Open the native picker for the PicGo-Core executable.

@@ -166,6 +166,12 @@ declare global {
     picgoTestUpload(): Promise<string>
     /** Opens the native picker for the PicGo-Core executable; null when cancelled. */
     pickPicgoCorePath(): Promise<string | null>
+    /** Read-only: whether this process still has the path selected and its probe ready. */
+    picgoCoreSessionStatus(path: string): Promise<{
+      selected: boolean
+      ready: boolean
+      version?: string
+    }>
     /** Probes a chosen PicGo-Core executable; a non-ready status is a result, not a throw. */
     picgoCoreProbe(path: string): Promise<{
       status: 'ready' | 'pathInvalid' | 'runtimeMissing' | 'unsupportedVersion'

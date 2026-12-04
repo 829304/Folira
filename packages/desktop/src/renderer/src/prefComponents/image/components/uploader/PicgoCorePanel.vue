@@ -108,7 +108,8 @@ import {
   canProbePicgoCore,
   canTestPicgoCore,
   normalizeCorePath,
-  picgoCoreUiStatus
+  picgoCoreUiStatus,
+  restoreSelectedSession
 } from './picgoCore'
 
 const { t } = useI18n()
@@ -119,6 +120,8 @@ const { picgoCorePath } = storeToRefs(preferenceStore)
 const path = ref('')
 /** True only after the native picker returned the current path in this session. */
 const selectedThisSession = ref(false)
+/** Bumped by every pick/probe so a late status read cannot overwrite newer state. */
+const sessionStatusRead = ref(0)
 const probe = ref<PicgoCoreProbe | null>(null)
 const probing = ref(false)
 const testing = ref(false)
@@ -192,12 +195,37 @@ const resetProof = (): void => {
   errorMessage.value = null
 }
 
+/**
+ * Restore what the shell still remembers about this process's picked path.
+ *
+ * Read-only: the command reports whether the path is still selected and whether
+ * its probe is still ready; it never executes the file. A panel reopened in the
+ * same process can therefore show Ready again without probing.
+ */
+const restoreSessionStatus = async (value: string): Promise<void> => {
+  const normalized = normalizeCorePath(value)
+  if (!normalized) return
+  const read = ++sessionStatusRead.value
+  try {
+    const session = await window.uploader.picgoCoreSessionStatus(normalized)
+    // A pick or probe made while this read was in flight owns the state now.
+    if (read !== sessionStatusRead.value || probing.value) return
+    if (normalizeCorePath(path.value) !== normalized) return
+    const restored = restoreSelectedSession(session)
+    selectedThisSession.value = restored.selected
+    probe.value = restored.probe
+  } catch {
+    // An older shell has no status command; degrade to needsSelection.
+  }
+}
+
 const detect = async (): Promise<void> => {
   const value = normalizeCorePath(path.value)
   // Only a path the native picker returned in this process is probe-able: a
   // persisted path has not been authorized by the shell's process-local gate.
   if (!value || !selectedThisSession.value || probing.value) return
 
+  sessionStatusRead.value++
   path.value = value
   probe.value = null
   resetProof()
@@ -220,6 +248,7 @@ const choose = async (): Promise<void> => {
     // the renderer never receives a path it may execute without that.
     const selected = await window.uploader.pickPicgoCorePath()
     if (typeof selected !== 'string' || !normalizeCorePath(selected)) return
+    sessionStatusRead.value++
     path.value = normalizeCorePath(selected)
     selectedThisSession.value = true
     probe.value = null
@@ -251,16 +280,16 @@ const testUpload = async (): Promise<void> => {
 
 onMounted(() => {
   path.value = typeof picgoCorePath.value === 'string' ? picgoCorePath.value : ''
-  // A path loaded from disk is display-only; the user has to pick it again so
-  // the backend's process-local ready gate can be armed.
+  // A stored path is display-only until the shell says this process still has it
+  // selected; ask read-only, never probe from mount.
   selectedThisSession.value = false
+  if (path.value) restoreSessionStatus(path.value).catch(() => undefined)
 })
 
 // Another window (the settings window is its own Pinia instance) can change the
-// stored path; show it, but never trust the previous probe for it.
-// Another window (the settings window is its own Pinia instance) can change the
-// stored path; show it, but never trust the previous probe for it, and require a
-// fresh pick before it can be probed or tested again.
+// stored path; show it, but never trust the previous probe for it. The shell
+// may still remember the path if it was picked in this process, so ask it
+// read-only instead of probing again.
 watch(picgoCorePath, (stored) => {
   const next = typeof stored === 'string' ? stored : ''
   // The write we just made echoes back through the store; comparing the
@@ -270,6 +299,8 @@ watch(picgoCorePath, (stored) => {
   selectedThisSession.value = false
   probe.value = null
   resetProof()
+  // Another window may have selected and probed this path in this process.
+  if (next) restoreSessionStatus(next).catch(() => undefined)
 })
 </script>
 

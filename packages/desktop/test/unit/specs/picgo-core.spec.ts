@@ -14,7 +14,8 @@ import {
   canTestPicgoCore,
   isPicgoCoreProbeStatus,
   normalizeCorePath,
-  picgoCoreUiStatus
+  picgoCoreUiStatus,
+  restoreSelectedSession
 } from '@/prefComponents/image/components/uploader/picgoCore'
 
 describe('normalizeCorePath', () => {
@@ -92,6 +93,40 @@ describe('isPicgoCoreProbeStatus', () => {
   })
 })
 
+describe('session status restore', () => {
+  const path = '/opt/picgo'
+
+  it('reopen with a selected ready path restores ready and enables test upload', () => {
+    const restored = restoreSelectedSession({ selected: true, ready: true, version: '3.2.0' })
+
+    expect(restored.selected).toBe(true)
+    expect(restored.probe).toEqual({ status: 'ready', version: '3.2.0' })
+    expect(picgoCoreUiStatus(path, restored.probe, false, restored.selected)).toBe('ready')
+    expect(canProbePicgoCore(path, false, restored.selected)).toBe(true)
+    expect(canTestPicgoCore(path, restored.probe, false, false, restored.selected)).toBe(true)
+  })
+
+  it('selected but not ready still allows Detect and blocks test upload', () => {
+    const restored = restoreSelectedSession({ selected: true, ready: false })
+
+    expect(restored).toEqual({ selected: true, probe: null })
+    expect(picgoCoreUiStatus(path, restored.probe, false, restored.selected)).toBe('notChecked')
+    expect(canProbePicgoCore(path, false, restored.selected)).toBe(true)
+    expect(canTestPicgoCore(path, restored.probe, false, false, restored.selected)).toBe(false)
+  })
+
+  it('unselected keeps needsSelection and disables Detect', () => {
+    const restored = restoreSelectedSession({ selected: false, ready: false, version: '3.2.0' })
+
+    expect(restored).toEqual({ selected: false, probe: null })
+    expect(picgoCoreUiStatus(path, restored.probe, false, restored.selected)).toBe(
+      'needsSelection'
+    )
+    expect(canProbePicgoCore(path, false, restored.selected)).toBe(false)
+    expect(canTestPicgoCore(path, restored.probe, false, false, restored.selected)).toBe(false)
+  })
+})
+
 describe('panel wiring', () => {
   const panel = readFileSync(
     resolve(
@@ -115,5 +150,15 @@ describe('panel wiring', () => {
     expect(mounted).not.toContain('picgoCoreProbe')
     expect(mounted).not.toContain('detect(')
     expect(panel).toContain('!selectedThisSession.value')
+  })
+
+  it('reads the shell session status on mount and on path change without probing', () => {
+    const mounted = panel.slice(panel.indexOf('onMounted(() => {'), panel.indexOf('// Another window'))
+    expect(mounted).toContain('restoreSessionStatus')
+
+    const watcher = panel.slice(panel.indexOf('watch(picgoCorePath'), panel.indexOf('</script>'))
+    expect(watcher).toContain('restoreSessionStatus')
+
+    expect(panel).toContain('window.uploader.picgoCoreSessionStatus')
   })
 })

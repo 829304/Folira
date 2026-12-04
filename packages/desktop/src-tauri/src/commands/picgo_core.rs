@@ -97,6 +97,21 @@ pub struct PicgoCoreProbe {
     pub detail: Option<String>,
 }
 
+/// The process-local picker/probe state of one Core path.
+///
+/// The settings panel is rebuilt (settings window, reload) while the Rust
+/// process keeps its picker selection and probe result; this lets the panel
+/// recover that state without executing the CLI again. `version` is present
+/// only when `ready`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PicgoCoreSessionStatus {
+    pub selected: bool,
+    pub ready: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
 /// How the Core program can be launched on this platform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CoreKind {
@@ -205,10 +220,15 @@ impl SelectedCores {
         self.path.lock().ok().and_then(|slot| slot.clone())
     }
 
+    /// Whether this canonical path is the picked one (no filesystem access).
+    fn is_selected(&self, path: &Path) -> bool {
+        self.selected().as_deref() == Some(path)
+    }
+
     /// Canonicalize `raw` and accept it only if it is the picked file.
     fn matches(&self, raw: &str) -> Option<PathBuf> {
         let canonical = std::fs::canonicalize(raw.trim()).ok()?;
-        (self.selected().as_deref() == Some(canonical.as_path())).then_some(canonical)
+        self.is_selected(&canonical).then_some(canonical)
     }
 }
 
@@ -235,6 +255,9 @@ fn accept_picked_path(
 struct ReadyCore {
     path: PathBuf,
     fingerprint: u64,
+    /// Version reported by the probe; surfaced by `picgo_core_session_status`
+    /// and never re-read, because that command must not execute the CLI.
+    version: String,
 }
 
 /// The verified Core file, remembered for the next upload.
@@ -244,11 +267,12 @@ struct ReadyCores {
 }
 
 impl ReadyCores {
-    fn remember(&self, path: &Path, fingerprint: u64) {
+    fn remember(&self, path: &Path, fingerprint: u64, version: &str) {
         if let Ok(mut slot) = self.record.lock() {
             *slot = Some(ReadyCore {
                 path: path.to_path_buf(),
                 fingerprint,
+                version: version.to_string(),
             });
         }
     }
@@ -257,6 +281,16 @@ impl ReadyCores {
         if let Ok(mut slot) = self.record.lock() {
             *slot = None;
         }
+    }
+
+    /// The version recorded by the probe for this canonical path, if it is the
+    /// verified one. Registry lookup only — the file is not even opened.
+    fn version_for(&self, path: &Path) -> Option<String> {
+        self.record.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .filter(|record| record.path == path)
+                .map(|record| record.version.clone())
+        })
     }
 
     /// Resolve the path the renderer supplied, insisting it is still the exact
@@ -414,6 +448,37 @@ pub async fn picgo_core_test_upload(
     core_path: String,
 ) -> Result<String, PicgoUploadError> {
     picgo_core_upload(app, test_png_request(), core_path).await
+}
+
+/// Report what the picker and the probe already established for a path.
+///
+/// Read-only and side-effect free: it canonicalizes the argument and looks up
+/// both process-global registries. The executable is never started, and the
+/// file is not opened (the version comes from the probe's record). The panel
+/// uses this to recover its state after a window rebuild in the same process.
+#[tauri::command]
+pub fn picgo_core_session_status(path: String) -> PicgoCoreSessionStatus {
+    session_status(&path, selected_cores(), ready_cores())
+}
+
+fn session_status(
+    raw: &str,
+    selected: &SelectedCores,
+    ready: &ReadyCores,
+) -> PicgoCoreSessionStatus {
+    let Some(canonical) = std::fs::canonicalize(raw.trim()).ok() else {
+        return PicgoCoreSessionStatus {
+            selected: false,
+            ready: false,
+            version: None,
+        };
+    };
+    let version = ready.version_for(&canonical);
+    PicgoCoreSessionStatus {
+        selected: selected.is_selected(&canonical),
+        ready: version.is_some(),
+        version,
+    }
 }
 
 /// Run one upload and turn its output into the uploaded URL.
@@ -678,7 +743,7 @@ fn probe_core_with_timeout(
             );
         }
     };
-    ready.remember(&canonical, fingerprint);
+    ready.remember(&canonical, fingerprint, &display);
     PicgoCoreProbe {
         status: PicgoCoreProbeStatus::Ready,
         version: Some(display),
@@ -790,7 +855,9 @@ fn core_command(core: &Path, kind: CoreKind, args: &[&str]) -> Result<Command, C
 /// a quote or a control character). The whole list is then wrapped once more,
 /// because with `/s` cmd strips exactly one outer quote pair before parsing:
 ///
-///     cmd.exe /d /s /c ""C:\...\picgo.cmd" "upload" "C:\图片 目录\a.png" ..."
+/// ```text
+/// cmd.exe /d /s /c ""C:\...\picgo.cmd" "upload" "C:\图片 目录\a.png" ..."
+/// ```
 #[cfg(windows)]
 fn batch_command_line(core: &Path, args: &[&str]) -> Result<String, CoreLaunchError> {
     let program = core.to_str().ok_or_else(|| {
@@ -1276,6 +1343,22 @@ mod tests {
         )
     }
 
+    /// A valid 3.x CLI that records one line per execution.
+    fn counting_script() -> (String, String) {
+        (
+            "@echo off\nchcp 65001 >nul\necho ran>> \"%~dp0executions.txt\"\nif \"%~1\"==\"--version\" goto version\necho Usage: picgo upload [options] [input...]\necho   --format ^<format^> output format: pretty ^| json\nexit /b 0\n:version\necho 3.2.0\nexit /b 0\n"
+                .to_string(),
+            "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/executions.txt\"\nif [ \"$1\" = \"--version\" ]; then\n  echo 3.2.0\n  exit 0\nfi\necho \"Usage: picgo upload [options] [input...]\"\necho \"  --format <format>  output format: pretty | json\"\nexit 0\n"
+                .to_string(),
+        )
+    }
+
+    fn execution_count(dir: &Path) -> usize {
+        std::fs::read_to_string(dir.join("executions.txt"))
+            .map(|text| text.lines().count())
+            .unwrap_or(0)
+    }
+
     /// Prints a valid JSON result, then leaves a grandchild holding stdout open.
     fn orphan_pipe_script() -> (String, String) {
         (
@@ -1643,6 +1726,95 @@ mod tests {
         assert_eq!(
             ready.require(&fixture_path(&first)).unwrap_err().code,
             "coreNotConfigured"
+        );
+    }
+
+    // ---- same-process session status ------------------------------------
+
+    #[test]
+    fn session_status_of_an_unselected_path_is_empty() {
+        let dir = scratch("session-unselected");
+        let scripts = ready_script("3.2.0");
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let status = session_status(
+            &fixture_path(&core),
+            &SelectedCores::default(),
+            &ReadyCores::default(),
+        );
+        assert_eq!(
+            status,
+            PicgoCoreSessionStatus {
+                selected: false,
+                ready: false,
+                version: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({ "selected": false, "ready": false })
+        );
+
+        let missing = dir.join("missing.cmd");
+        let status = session_status(
+            &fixture_path(&missing),
+            &SelectedCores::default(),
+            &ReadyCores::default(),
+        );
+        assert!(!status.selected && !status.ready);
+    }
+
+    #[test]
+    fn session_status_reports_a_selected_but_unprobed_path_without_executing_it() {
+        let dir = scratch("session-selected");
+        let scripts = counting_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let selected = selected_for(&core);
+
+        let status = session_status(&fixture_path(&core), &selected, &ReadyCores::default());
+        assert_eq!(
+            status,
+            PicgoCoreSessionStatus {
+                selected: true,
+                ready: false,
+                version: None,
+            }
+        );
+        assert_eq!(
+            execution_count(&dir),
+            0,
+            "session status executed the CLI instead of only reading the registries"
+        );
+    }
+
+    #[test]
+    fn session_status_reports_the_probed_version_without_re_executing() {
+        let dir = scratch("session-ready");
+        let scripts = counting_script();
+        let core = fixture(&dir, "picgo", &scripts.0, &scripts.1);
+        let selected = selected_for(&core);
+        let ready = ReadyCores::default();
+        let probe = probe_core_with_timeout(&fixture_path(&core), &selected, &ready, PROBE_TIMEOUT);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        let after_probe = execution_count(&dir);
+        assert!(after_probe >= 2, "probe ran {after_probe} processes");
+
+        let status = session_status(&fixture_path(&core), &selected, &ready);
+        assert_eq!(
+            status,
+            PicgoCoreSessionStatus {
+                selected: true,
+                ready: true,
+                version: Some("3.2.0".to_string()),
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            serde_json::json!({ "selected": true, "ready": true, "version": "3.2.0" })
+        );
+        assert_eq!(
+            execution_count(&dir),
+            after_probe,
+            "session status executed the CLI again"
         );
     }
 

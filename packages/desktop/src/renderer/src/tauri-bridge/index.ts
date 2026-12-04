@@ -40,7 +40,7 @@ import { exportDocument, printDocument, type ExportPayload } from './export'
 import { askForImagePath, moveOpenFileTo, renameOpenFile } from './files'
 import { hydrateImageAccessFiles, imagePreviewSrc } from './image-access'
 import { askForImageAutoPath } from './image-path'
-import { pickPicgoCorePath, picgoCoreProbe, picgoCoreTestUpload, picgoStatus, picgoTestUpload, uploadImage } from './upload'
+import { pickPicgoCorePath, picgoCoreProbe, picgoCoreSessionStatus, picgoCoreTestUpload, picgoStatus, picgoTestUpload, uploadImage } from './upload'
 import { askForImportFile, canImportWithPandoc, importWithPandoc } from './import'
 import { getPrefKeybindings, sendKeybindings } from './keybindings'
 import {
@@ -812,7 +812,7 @@ const stubbedExtras = () => ({
   // editor shows. The retired CLI-script uploader is refused there with a
   // localized reason rather than resolving with a value the caller would insert
   // as an image path.
-  uploader: { uploadImage, picgoStatus, picgoTestUpload, pickPicgoCorePath, picgoCoreProbe, picgoCoreTestUpload },
+  uploader: { uploadImage, picgoStatus, picgoTestUpload, pickPicgoCorePath, picgoCoreProbe, picgoCoreSessionStatus, picgoCoreTestUpload },
   // Empty, not stubbed-and-forgotten: a WebView cannot enumerate installed
   // fonts, and deriving family names from font *filenames* would produce names
   // that do not exist ("msyh.ttc" is Microsoft YaHei). The picker falls back to
