@@ -70,6 +70,12 @@ const commands: CommandDescriptor[] = [
     }
   },
   {
+    id: 'file.local-history',
+    execute: async() => {
+      bus.emit('open-local-history')
+    }
+  },
+  {
     id: 'file.recover-drafts',
     execute: async() => {
       bus.emit('open-draft-recovery')

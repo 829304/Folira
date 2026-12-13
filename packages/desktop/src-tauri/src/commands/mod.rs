@@ -5,6 +5,7 @@ pub mod cmd;
 pub mod drafts;
 pub mod fs;
 pub mod glob;
+pub mod history;
 pub mod image_access;
 pub mod markdown;
 pub mod paths;

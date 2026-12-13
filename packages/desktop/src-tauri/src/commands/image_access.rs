@@ -20,6 +20,7 @@ pub(crate) static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
 #[derive(Default)]
 struct ImageAccessState {
     native_documents: HashSet<PathBuf>,
+    history_targets: HashSet<PathBuf>,
     open_files: HashSet<PathBuf>,
     open_roots: Vec<PathBuf>,
     /// Native Save-As target directories, kept apart from tab roots so a
@@ -56,7 +57,7 @@ fn canonical_dir(path: &Path) -> Option<PathBuf> {
     canonical.is_dir().then_some(canonical)
 }
 
-fn is_markdown_file(path: &Path) -> bool {
+pub(super) fn is_markdown_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .map(|extension| MARKDOWN_EXTENSIONS.contains(&extension.to_ascii_lowercase().as_str()))
@@ -113,6 +114,37 @@ impl ImageAccess {
         }
     }
 
+    // Image-directory grants are broader than document access. Only the
+    // chosen save target (including the editor's implicit .md) gets history.
+    pub(super) fn history_target(&self, path: &Path) {
+        let mut target = path.to_path_buf();
+        if target.extension().is_none() {
+            target.set_extension("md");
+        }
+        let Some(parent) = target.parent().and_then(canonical_dir) else {
+            return;
+        };
+        if let (Some(name), Ok(mut state)) = (target.file_name(), self.state.write()) {
+            state.history_targets.insert(parent.join(name));
+        }
+    }
+
+    pub(super) fn history_allowed(&self, file: &str) -> bool {
+        let Ok(path) = std::fs::canonicalize(file) else {
+            return false;
+        };
+        is_markdown_file(&path)
+            && self.state.read().is_ok_and(|state| {
+                state.native_documents.contains(&path)
+                    || state.open_files.contains(&path)
+                    || state.history_targets.contains(&path)
+                    || state
+                        .project_roots
+                        .iter()
+                        .any(|root| path.starts_with(root))
+            })
+    }
+
     pub fn is_native_document(&self, file: &str) -> bool {
         let Ok(canonical) = std::fs::canonicalize(file) else {
             return false;
@@ -143,6 +175,11 @@ impl ImageAccess {
         let Ok(mut state) = self.state.write() else {
             return;
         };
+        if state.history_targets.remove(source) {
+            if let Some(path) = &destination {
+                state.history_targets.insert(path.clone());
+            }
+        }
         let trusted = state.native_documents.remove(source);
         let open = state.open_files.remove(source);
         let saved = source
@@ -654,6 +691,7 @@ pub async fn pick_save_path(app: AppHandle, default_path: Option<String>) -> Opt
     let path = choose_document_path(&app, default_path)?;
     if let Some(parent) = path.parent() {
         app.state::<ImageAccess>().record_directory(parent);
+        app.state::<ImageAccess>().history_target(&path);
         remember_save_dir(parent);
         remember_save_document(&path);
     }

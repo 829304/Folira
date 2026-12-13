@@ -595,6 +595,10 @@ export const useEditorStore = defineStore('editor', {
     },
 
     LISTEN_FOR_SET_PATHNAME(): void {
+      window.electron.ipcRenderer.on('mt::disk-hash', (_, id, hash) => {
+        const tab = this.tabs.find(file => file.id === id)
+        if (tab) tab.diskHash = hash
+      })
       window.electron.ipcRenderer.on('mt::set-pathname', (_, fileInfo) => {
         const { tabs } = this
         const {
@@ -1577,6 +1581,19 @@ export const useEditorStore = defineStore('editor', {
       debouncedSendBufferedState()
     },
 
+    RESTORE_LOCAL_VERSION(markdown: string): void {
+      const tab = this.currentFile
+      if (!tab?.pathname || tab.markdown === markdown) return
+      const { id } = tab
+      clearTimeout(autoSaveTimers.get(id))
+      autoSaveTimers.delete(id)
+      tab.stateRevision = (tab.stateRevision ?? 0) + 1
+      noteDocumentStateRevision(id, tab.stateRevision)
+      tab.trimTrailingNewline = markdown ? Math.min(2, markdown.match(/\n+$/)?.[0].length ?? 0) : 3
+      this.LISTEN_FOR_CONTENT_CHANGE({ id, markdown })
+      bus.emit('file-changed', { id, markdown, isReload: true, fromHistory: true })
+    },
+
     HANDLE_AUTO_SAVE({ id, filename, pathname, markdown, options }: AutoSavePayload): void {
       if (!id || !pathname) {
         throw new Error('HANDLE_AUTO_SAVE: Invalid tab.')
@@ -1604,7 +1621,7 @@ export const useEditorStore = defineStore('editor', {
             filename,
             pathname,
             markdown,
-            deepClone(options),
+            { ...deepClone(options), automatic: true },
             defaultPath
           )
         }

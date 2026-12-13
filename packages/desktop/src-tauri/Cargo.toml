@@ -55,6 +55,7 @@ base64 = "0.23"
 tempfile = "3"
 # Stream image copies into content-addressed attachments.
 sha2 = "0.10"
+flate2 = "1"
 # Preview requests put the absolute image path in the custom-protocol URL.
 percent-encoding = "2"
 pulldown-cmark = "0.12"

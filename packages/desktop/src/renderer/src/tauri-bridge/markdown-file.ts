@@ -20,6 +20,7 @@ import { getStoredPreference } from './preferences'
 
 /** What the Rust side returns; the shape `mt::open-new-tab` already expects. */
 export interface LoadedMarkdown {
+  diskHash?: string
   markdown: string
   filename: string
   pathname: string

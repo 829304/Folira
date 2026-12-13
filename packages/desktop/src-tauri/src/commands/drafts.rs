@@ -70,7 +70,7 @@ impl Draft {
     }
 }
 
-fn is_link(metadata: &fs::Metadata) -> bool {
+pub(super) fn is_link(metadata: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -83,7 +83,7 @@ fn is_link(metadata: &fs::Metadata) -> bool {
     }
 }
 
-fn open_no_follow(path: &Path, directory: bool) -> io::Result<File> {
+pub(super) fn open_no_follow(path: &Path, directory: bool) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(windows)]

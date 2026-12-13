@@ -232,7 +232,13 @@ pub fn run() {
             commands::fs::path_exists,
             commands::fs::is_executable,
             commands::fs::read_file,
-            commands::fs::write_file,
+            commands::history::write_file,
+            commands::history::history_list,
+            commands::history::history_stamp,
+            commands::history::history_read,
+            commands::history::history_checkpoint,
+            commands::history::history_clear,
+            commands::history::history_export,
             commands::fs::output_file,
             // Merges a preference patch into the stored file, so two windows
             // writing at once do not replace each other's keys.

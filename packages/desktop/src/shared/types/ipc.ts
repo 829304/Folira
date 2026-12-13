@@ -288,6 +288,7 @@ export interface IpcMainEventChannels {
   'mt::switch-tab-by-index': [index: number]
   'mt::stored-user-preference': [stored: unknown]
   'mt::stored-user-data': [stored: unknown]
+  'mt::disk-hash': [id: string, hash: string]
   'mt::tab-save-failure': [tabId: string, message: string]
   'mt::tab-saved': [
     tabId: string,

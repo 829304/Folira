@@ -315,12 +315,10 @@ pub fn watch_open_files(app: AppHandle, paths: Vec<String>) -> Result<(), String
     let handle = app.clone();
     let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
         let Ok(event) = result else { return };
-        let kind = match event.kind {
-            EventKind::Remove(_) => "unlink",
-            EventKind::Modify(_) | EventKind::Create(_) => "change",
-            _ => return,
-        };
         for path in &event.paths {
+            let Some(kind) = document_event(&event.kind, path) else {
+                continue;
+            };
             if let Err(err) = handle.emit(
                 "mt::file-changed-on-disk",
                 json!({ "pathname": path.to_string_lossy(), "kind": kind }),
@@ -350,6 +348,16 @@ pub fn watch_open_files(app: AppHandle, paths: Vec<String>) -> Result<(), String
     let mut active = open_file_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
     Ok(())
+}
+
+// Windows may report the old file as removed during an atomic replacement.
+// The path already names the replacement by the time we receive this notification.
+fn document_event(kind: &EventKind, path: &Path) -> Option<&'static str> {
+    match kind {
+        EventKind::Remove(_) if !path.is_file() => Some("unlink"),
+        EventKind::Remove(_) | EventKind::Modify(_) | EventKind::Create(_) => Some("change"),
+        _ => None,
+    }
 }
 
 /// Stop watching the files opened in the editor window.
@@ -389,6 +397,18 @@ mod tests {
         // A second call after a successful close must stay harmless.
         clear_open_file_watcher();
         assert!(open_file_watcher().lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn atomic_replace_is_not_a_deleted_document() {
+        let dir = crate::commands::test_dir();
+        let file = dir.path().join("saved.md");
+        let remove = notify::EventKind::Remove(notify::event::RemoveKind::File);
+        std::fs::write(&file, "old").unwrap();
+        crate::commands::atomic_write::write_atomic(&file, b"new").unwrap();
+        assert_eq!(super::document_event(&remove, &file), Some("change"));
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(super::document_event(&remove, &file), Some("unlink"));
     }
 
     #[test]

@@ -136,6 +136,46 @@ afterEach(() => {
 })
 
 describe('draft lifecycle across editor operations', () => {
+  it('keeps the history switch independent from document saves', async() => {
+    const tab = openOriginal()
+    const prefs = usePreferencesStore()
+    prefs.localHistory = false
+    edit('private')
+    await save()
+    expect(invoke).toHaveBeenCalledWith('write_file', expect.objectContaining({ history: 'off' }))
+    expect(tab.isSaved).toBe(true)
+    prefs.localHistory = true
+    edit('manual')
+    await save()
+    expect(invoke).toHaveBeenCalledWith('write_file', expect.objectContaining({ history: 'manual' }))
+    edit('automatic')
+    await saveDocument({
+      id: tab.id,
+      filename: tab.filename,
+      pathname: tab.pathname,
+      markdown: tab.markdown,
+      options: { ...getOptionsFromState(tab), automatic: true }
+    }, dispatch)
+    expect(invoke).toHaveBeenCalledWith('write_file', expect.objectContaining({ history: 'auto' }))
+    expect(tab.isSaved).toBe(true)
+  })
+
+  it('restores a previous version as an edit protected by draft recovery', async() => {
+    const tab = openOriginal()
+    const previous = getOptionsFromState(tab)
+    editor.RESTORE_LOCAL_VERSION('版本一')
+    await flush()
+    expect(tab.markdown).toBe('版本一')
+    expect(tab.pathname).toBe(source)
+    expect(tab.isSaved).toBe(false)
+    expect(getOptionsFromState(tab).stateRevision).toBeGreaterThan(previous.stateRevision)
+    expect([...disk.values()]).toMatchObject([{ markdown: '版本一' }])
+    expect(writeDocument).not.toHaveBeenCalled()
+    editor.RESTORE_LOCAL_VERSION('')
+    await flush()
+    expect([...disk.values()]).toMatchObject([{ markdown: '' }])
+  })
+
   it('recovers beside the original, keeps its draft ID, and clears only after a successful Save As', async() => {
     disk.set(original.id, original)
     const file = openOriginal()

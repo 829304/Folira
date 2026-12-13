@@ -22,6 +22,18 @@
           :step="100"
           :on-change="(value) => onSelectChange('autoSaveDelay', value)"
         />
+        <bool
+          :description="t('localHistory.enable')"
+          :bool="preferenceStore.localHistory"
+          :on-change="(value) => onSelectChange('localHistory', value)"
+        />
+        <button
+          class="button"
+          type="button"
+          @click="clearHistory"
+        >
+          {{ t('localHistory.clear') }}
+        </button>
       </template>
     </compound>
 
@@ -221,7 +233,23 @@ import {
   getLanguageOptions
 } from './config'
 
+import { invoke } from '@tauri-apps/api/core'
+import { ask, message } from '@tauri-apps/plugin-dialog'
+
 const { t } = useI18n()
+const clearHistory = async () => {
+  if (!await ask(t('localHistory.clearAsk'), { title: t('localHistory.title'), kind: 'warning' })) return
+  try {
+    const result = await invoke<{ removed: number; failed: number; unknown: number }>('history_clear')
+    if (result.failed || result.unknown) {
+      await message(t('localHistory.partial', { ...result }), { kind: 'warning' })
+    } else {
+      await message(t('localHistory.cleared'))
+    }
+  } catch {
+    await message(t('localHistory.failed'), { kind: 'error' })
+  }
+}
 const isWindows = window.electron.process.platform === 'win32'
 const preferenceStore = usePreferencesStore()
 const runningInTauri = isTauri()

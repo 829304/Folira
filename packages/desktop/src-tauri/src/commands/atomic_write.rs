@@ -86,6 +86,15 @@ fn sync_dir(_dir: &Path) {}
 /// Missing parent directories are created: a folder deleted or moved while a
 /// document was open should not turn the next save into an error (#3509).
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_checked(path, data, |_, _| Ok(()))
+}
+
+/// Run the final document checks after staging but before the atomic rename.
+pub(super) fn write_checked(
+    path: &Path,
+    data: &[u8],
+    check: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let target = resolve(path);
     let dir = target.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
@@ -105,6 +114,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
         // power-loss window a bare rename leaves open.
         file.sync_all()?;
         drop(file);
+        check(&temp, &target)?;
         fs::rename(&temp, &target)
     })();
 

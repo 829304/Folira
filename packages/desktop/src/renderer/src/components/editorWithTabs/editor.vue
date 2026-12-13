@@ -1972,6 +1972,7 @@ interface FileChangePayload {
   scrollTop?: number
   muyaIndexCursor?: unknown
   isReload?: boolean
+  fromHistory?: boolean
 }
 
 // listen for markdown change form source mode or change tabs etc
@@ -1983,7 +1984,8 @@ const handleFileChange = (payload: unknown) => {
     muyaIndexCursor,
     history: payloadHistory,
     scrollTop,
-    isReload
+    isReload,
+    fromHistory
   } = (payload ?? {}) as FileChangePayload
   if (!editor.value) return
   const container = getScrollContainer()
@@ -2038,7 +2040,7 @@ const handleFileChange = (payload: unknown) => {
       // `lastSavedHistoryId: 0`), so re-seed the save-tracking allocator BEFORE
       // applying: `replaceContent` fires a SYNCHRONOUS `json-change` that would
       // otherwise mark the tab dirty against the stale (pre-reload) baseline.
-      if (id) {
+      if (id && !fromHistory) {
         resetSyntheticHistory(id, newMarkdown)
       }
       editor.value.replaceContent(newMarkdown)

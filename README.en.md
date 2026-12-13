@@ -126,7 +126,7 @@ Repository layout, module boundaries and the finer development conventions are i
 - [x] [Image upload](docs/IMAGE_UPLOAD.md) with PicGo Desktop or an installed PicGo-Core
 - [x] Restore the previous project and saved document tabs
 - [x] [Local drafts and crash recovery](docs/DRAFT_RECOVERY.md)
-- [ ] [Local version history](docs/ROADMAP.md)
+- [x] [Local version history](docs/LOCAL_HISTORY.md)
 - [ ] Auto-update
 - [x] Existing packaging workflows: Windows x64, Linux, macOS arm64 and x64
 - [ ] Pending install acceptance: install, upgrade and uninstall on all platforms

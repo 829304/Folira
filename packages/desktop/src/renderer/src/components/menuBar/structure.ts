@@ -30,6 +30,7 @@ export const MENU_STRUCTURE: MenuBarSection[] = [
       { id: 'file:open', labelKey: 'menu.file.openFile', accel: `${mod}+O`, divided: true },
       { id: 'file:open-folder', labelKey: 'menu.file.openFolder', accel: `${mod}+Shift+O` },
       { id: 'cmd:file.recover-drafts', labelKey: 'draftRecovery.open' },
+      { id: 'cmd:file.local-history', labelKey: 'localHistory.title' },
       { id: 'file:save', labelKey: 'menu.file.save', accel: `${mod}+S`, divided: true },
       { id: 'file:save-as', labelKey: 'menu.file.saveAs', accel: `${mod}+Shift+S` },
       { id: 'cmd:file.toggle-auto-save', labelKey: 'menu.file.autoSave' },

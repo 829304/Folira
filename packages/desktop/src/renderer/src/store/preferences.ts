@@ -29,6 +29,7 @@ export type FileSortOrder = 'asc' | 'desc'
 
 export interface PreferencesState {
   // ----- General -----
+  localHistory: boolean
   autoSave: boolean
   autoSaveDelay: number
   titleBarStyle: TitleBarStyle | string
@@ -151,6 +152,7 @@ interface ModeTogglePayload {
 
 export const usePreferencesStore = defineStore('preferences', {
   state: (): PreferencesState => ({
+    localHistory: true,
     autoSave: false,
     autoSaveDelay: 5000,
     titleBarStyle: 'custom',

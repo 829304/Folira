@@ -77,6 +77,12 @@ fn file_submenu<R: Runtime>(app: &AppHandle<R>, tr: &Translations) -> tauri::Res
             &tr.t("draftRecovery.open"),
             None,
         )?)
+        .item(&item(
+            app,
+            "cmd:file.local-history",
+            &tr.t("localHistory.title"),
+            None,
+        )?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&item(app, "file:save", &tr.t("menu.file.save"), Some("CmdOrCtrl+S"))?)
         .item(&item(app, "file:save-as", &tr.t("menu.file.saveAs"), Some("CmdOrCtrl+Shift+S"))?)

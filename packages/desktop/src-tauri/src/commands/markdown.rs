@@ -37,6 +37,7 @@ pub struct TextEncoding {
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownDocument {
     pub markdown: String,
+    pub disk_hash: String,
     pub filename: String,
     pub pathname: String,
     pub encoding: TextEncoding,
@@ -174,6 +175,15 @@ pub fn load_markdown(
     auto_normalize_line_endings: bool,
 ) -> Result<MarkdownDocument, String> {
     let bytes = fs::read(pathname).map_err(|e| e.to_string())?;
+    decode_document(&bytes, pathname, preferred_eol, auto_normalize_line_endings)
+}
+
+pub(super) fn decode_document(
+    bytes: &[u8],
+    pathname: &str,
+    preferred_eol: &str,
+    auto_normalize_line_endings: bool,
+) -> Result<MarkdownDocument, String> {
     // A NUL byte means this is not a text document — a renamed image, a PDF
     // dropped on the window. The detector below never says "I don't know", so
     // without this check binary content decodes to mojibake and opens as a
@@ -220,6 +230,7 @@ pub fn load_markdown(
     let adjust_line_ending_on_save = !auto_normalize_line_endings && line_ending != "lf";
 
     Ok(MarkdownDocument {
+        disk_hash: super::history::digest(bytes),
         trim_trailing_newline: trailing_newlines(&markdown),
         markdown,
         filename: Path::new(pathname)

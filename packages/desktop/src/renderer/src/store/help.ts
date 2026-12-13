@@ -65,6 +65,7 @@ export const getOptionsFromState = (
   trimTrailingNewline: number
   revision: number
   stateRevision: number
+  diskHash?: string
   historyId?: number
 } => {
   const { encoding, lineEnding, adjustLineEndingOnSave, trimTrailingNewline } = file
@@ -76,6 +77,7 @@ export const getOptionsFromState = (
     lineEnding,
     adjustLineEndingOnSave,
     trimTrailingNewline,
+    ...(file.diskHash ? { diskHash: file.diskHash } : {}),
     revision: file.revision ?? 0,
     stateRevision: file.stateRevision ?? 0,
     ...(typeof entry?.id === 'number' ? { historyId: entry.id } : {})
@@ -84,6 +86,7 @@ export const getOptionsFromState = (
 
 const documentStateKeys = [
   'isSaved',
+  'diskHash',
   'pathname',
   'filename',
   'markdown',

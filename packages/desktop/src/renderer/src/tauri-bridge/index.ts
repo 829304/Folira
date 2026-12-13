@@ -49,6 +49,7 @@ import {
 } from './context-menu'
 import { handleDiskChange, trackOpenFile, untrackOpenFile } from './open-files'
 import { loadMarkdownFile, type LoadedMarkdown } from './markdown-file'
+import { runDocumentOperation } from './document-operations'
 import { askForOpenProject, loadProjectTree } from './project'
 import {
   initSessionStore,
@@ -137,6 +138,7 @@ const routedInvoke = async(channel: string, args: unknown[]): Promise<unknown> =
   }
   const route = INVOKE_ROUTES[channel]
   if (route) {
+    if (channel === 'mt::fs::move') return runDocumentOperation(() => invoke(route.cmd, route.map(args)))
     return invoke(route.cmd, route.map(args))
   }
   // Not yet migrated (menu/app/updater/…). Resolve instead of throwing so the

@@ -92,7 +92,6 @@ pub fn read_file(path: String, encoding: Option<String>) -> Result<FileData, Str
 /// directories — so `output_file`'s one distinguishing behaviour is now what
 /// every write does, and the two are kept apart only because the renderer's
 /// `fileUtils` still has both names.
-#[tauri::command]
 pub fn write_file(path: String, data: FileWriteData) -> Result<(), String> {
     super::atomic_write::write_atomic(Path::new(&path), &data.into_bytes())
         .map_err(|e| e.to_string())
@@ -215,11 +214,14 @@ pub fn copy_path(src: String, dest: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn move_path(
+    root: tauri::State<'_, crate::paths::DataRoot>,
     access: tauri::State<'_, super::image_access::ImageAccess>,
     src: String,
     dest: String,
 ) -> Result<(), String> {
-    move_with_access(&access, &src, &dest, false)
+    super::history::moving(&root.dir, &src, &dest, || {
+        move_with_access(&access, &src, &dest, false)
+    })
 }
 
 /// Keep the chosen destination in native code until the move succeeds.
@@ -237,7 +239,12 @@ pub async fn move_open_document(
         return Ok(None);
     }
     let access = app.state::<super::image_access::ImageAccess>();
-    move_with_access(&access, &src, &dest, true)?;
+    super::history::moving(
+        &app.state::<crate::paths::DataRoot>().dir,
+        &src,
+        &dest,
+        || move_with_access(&access, &src, &dest, true),
+    )?;
     Ok(Some(dest))
 }
 
@@ -357,7 +364,7 @@ pub enum FileWriteData {
 }
 
 impl FileWriteData {
-    fn into_bytes(self) -> Vec<u8> {
+    pub(super) fn into_bytes(self) -> Vec<u8> {
         match self {
             FileWriteData::Text(s) => s.into_bytes(),
             FileWriteData::Binary(b) => b,

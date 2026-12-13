@@ -9,6 +9,8 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import pathe from 'pathe'
+import { getActivePinia } from 'pinia'
+import { runDocumentOperation } from './document-operations'
 
 import bus from '@/bus'
 import { getEncodingName } from 'common/encoding'
@@ -22,6 +24,8 @@ export interface SaveEncoding {
 }
 
 export interface SaveOptions {
+  diskHash?: string
+  automatic?: boolean
   encoding?: SaveEncoding
   lineEnding?: string
   adjustLineEndingOnSave?: boolean
@@ -184,7 +188,16 @@ const writeMarkdownFile = async(pathname: string, markdown: string, options?: Sa
   const bytes = encodeMarkdown(markdown, options)
   // `Array.from` because Tauri's IPC serializes a Uint8Array to `{"0":…}`,
   // which the Rust side's `Vec<u8>` cannot deserialize.
-  await invoke('write_file', { path: pathname, data: Array.from(bytes) })
+  const enabled = getActivePinia()?.state.value.preferences?.localHistory !== false
+  const receipt = await invoke<{ archived: boolean; diskHash: string } | null>('write_file', {
+    expectedHash: options?.diskHash,
+    automatic: !!options?.automatic,
+    path: pathname,
+    data: Array.from(bytes),
+    history: enabled ? (options?.automatic ? 'auto' : 'manual') : 'off'
+  })
+  if (receipt?.archived === false) bus.emit('history-write-failed')
+  return receipt?.diskHash
 }
 
 /** Append the document's extension when the chosen path has none, as upstream does. */
@@ -350,9 +363,20 @@ const saveDocumentNow = async(
   const afterWrite: Array<() => void> = []
   const markdown = await materializePendingImageLocalsForSave(id, rawMarkdown, filePath, afterWrite)
 
+  // An attachment copy can finish after an edit or a path change.
+  if (!isDocumentStateCurrent(id, startStateRevision) || !isDocumentRevisionCurrent(id, startRevision)) return null
+  let diskHash: string | undefined
   try {
-    await writeMarkdownFile(filePath, markdown, writeOptions)
+    diskHash = await writeMarkdownFile(filePath, markdown, writeOptions)
   } catch (err) {
+    if (String(err).includes('history-conflict')) {
+      dispatchLocal('mt::tab-save-failure', [id, t('dialog.saveConflict')])
+      return null
+    }
+    if (String(err).includes('history-unreadable')) {
+      dispatchLocal('mt::tab-save-failure', [id, t('localHistory.unreadable')])
+      return null
+    }
     const msg = err instanceof Error ? err.message : String(err)
     console.error('[tauri-bridge] error while saving:', err)
     dispatchLocal('mt::tab-save-failure', [id, msg])
@@ -363,6 +387,7 @@ const saveDocumentNow = async(
   // tab backwards. A content-only edit still needs the path/encoding that were
   // actually written, while remaining dirty.
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
+  if (diskHash) dispatchLocal('mt::disk-hash', [id, diskHash])
   for (const adoptAttachment of afterWrite) adoptAttachment()
   const contentStale = !isDocumentRevisionCurrent(id, startRevision)
   const savedHistoryId = options?.historyId
@@ -408,8 +433,6 @@ const saveDocumentNow = async(
   return filePath
 }
 
-let saveDocumentQueue: Promise<unknown> = Promise.resolve()
-
 /**
  * Serialize a whole save operation, including its conversion prompt and Save-As
  * dialog. Parallel close-all saves must not stack two native dialogs, and the
@@ -418,9 +441,7 @@ let saveDocumentQueue: Promise<unknown> = Promise.resolve()
 export const saveDocument = (
   ...args: Parameters<typeof saveDocumentNow>
 ): Promise<string | null> => {
-  const run = saveDocumentQueue.then(() => saveDocumentNow(...args))
-  saveDocumentQueue = run.catch(() => undefined)
-  return run
+  return runDocumentOperation(() => saveDocumentNow(...args))
 }
 
 // -----------------------------------------------------------------------------

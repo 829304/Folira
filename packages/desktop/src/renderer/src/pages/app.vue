@@ -39,6 +39,7 @@
         <import-modal />
         <unsaved-files-dialog />
         <encoding-conversion-dialog />
+        <local-history />
         <draft-recovery
           v-if="showDrafts && pending.length"
           :drafts="pending"
@@ -69,6 +70,7 @@ import Rename from '@/components/rename/index.vue'
 import ImportModal from '@/components/import/index.vue'
 import UnsavedFilesDialog from '@/components/unsavedFilesDialog/index.vue'
 import EncodingConversionDialog from '@/components/encodingConversionDialog/index.vue'
+import LocalHistory from '@/components/localHistory/index.vue'
 import DraftRecovery from '@/components/draftRecovery/index.vue'
 import { createDraftController } from '@/services/drafts'
 import notice from '@/services/notification'

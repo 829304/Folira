@@ -14,6 +14,14 @@ import { allowImageFile } from './image-access'
 import { trackOpenFile, untrackOpenFile } from './open-files'
 import { notifyFailure, pathAndReason } from './notify'
 import type { DispatchLocal } from './save'
+import { runDocumentOperation } from './document-operations'
+import { getActivePinia } from 'pinia'
+
+const stillOpen = (id: string, pathname: string) => {
+  const state = getActivePinia()?.state.value.editor
+  return !state || state.tabs.some((tab: { id: string; pathname: string }) =>
+    tab.id === id && tab.pathname === pathname)
+}
 
 // Mirrors `common/filesystem/paths`, which cannot be imported here: that module
 // pulls in Node's `fs`, and this bundle runs in a WebView. The bridge inlines
@@ -31,12 +39,12 @@ interface RenamePayload {
  * The sidebar's own rename goes straight through `fileUtils.move`; this is the
  * editor-side path, which additionally has to keep the tab in sync.
  */
-export const renameOpenFile = async(
+const renameNow = async(
   payload: RenamePayload,
   dispatchLocal: DispatchLocal
 ): Promise<void> => {
   const { id, pathname, newPathname } = payload ?? {}
-  if (!pathname || !newPathname || pathname === newPathname) return
+  if (!pathname || !newPathname || pathname === newPathname || !stillOpen(id, pathname)) return
 
   if (await invoke('path_exists', { path: newPathname })) {
     // Two buttons, matching what the Electron dialog offered. Default to
@@ -76,12 +84,12 @@ export const renameOpenFile = async(
  * A save dialog rather than a folder picker, because the move may rename: it is
  * the same gesture Electron offered under a "Move to" button label.
  */
-export const moveOpenFileTo = async(
+const moveNow = async(
   payload: { id: string; pathname: string },
   dispatchLocal: DispatchLocal
 ): Promise<void> => {
   const { id, pathname } = payload ?? {}
-  if (!pathname) return
+  if (!pathname || !stillOpen(id, pathname)) return
 
   // Only a destination chosen by the native dialog can carry the document's
   // image access to a different folder. A plain move_path cannot grant that.
@@ -101,6 +109,9 @@ export const moveOpenFileTo = async(
     { id, pathname: destination, filename: pathe.basename(destination), pathOnly: true }
   ])
 }
+
+export const moveOpenFileTo = (...args: Parameters<typeof moveNow>) => runDocumentOperation(() => moveNow(...args))
+export const renameOpenFile = (...args: Parameters<typeof renameNow>) => runDocumentOperation(() => renameNow(...args))
 
 /** Pick an image to insert. Resolves to '' when the dialog is dismissed. */
 export const askForImagePath = async(): Promise<string> => {

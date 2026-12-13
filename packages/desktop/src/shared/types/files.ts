@@ -15,6 +15,7 @@ export interface SerializedStat {
 }
 
 export interface MarkdownDocument {
+  diskHash?: string
   markdown: string
   filename: string
   pathname: string | null
@@ -66,6 +67,7 @@ export interface FileSearchMatches {
  * `src/renderer/src/store/help.ts`.
  */
 export interface IFileState {
+  diskHash?: string
   id: string
   filename: string
   // Falsy (`''`) for untitled buffers; pre-migration this was sometimes
@@ -133,6 +135,8 @@ export interface TabOptions {
 }
 
 export interface SaveOptions {
+  diskHash?: string
+  automatic?: boolean
   // Encoding is the `FileEncoding` object at runtime (`{ encoding, isBom }`).
   // String form is accepted for legacy callers that haven't been updated.
   encoding?: FileEncoding | string

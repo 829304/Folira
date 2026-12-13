@@ -1,4 +1,9 @@
 {
+  "localHistory": {
+    "description": "General--Keep compressed document versions in the local data directory.",
+    "type": "boolean",
+    "default": true
+  },
   "autoSave": {
     "description": "General--Automatically save the content being edited.",
     "type": "boolean",
