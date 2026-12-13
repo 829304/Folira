@@ -8,6 +8,12 @@ mod paths;
 mod startup;
 mod window;
 
+// Embed Tauri's Common Controls v6 manifest in the MSVC unit-test executable
+// as well. A sidecar .manifest would stop working on the next Cargo hash.
+#[cfg(all(test, windows, target_env = "msvc"))]
+#[link(name = "resource", kind = "static", modifiers = "-bundle")]
+extern "C" {}
+
 use tauri::{Emitter, Manager};
 
 /// A second launch (CLI, file association, dock/taskbar) must not start another
@@ -232,7 +238,9 @@ pub fn run() {
             commands::fs::ensure_dir,
             commands::fs::empty_dir,
             commands::fs::copy_path,
+            commands::attachment::copy_image_attachment,
             commands::fs::move_path,
+            commands::fs::move_open_document,
             commands::fs::unlink,
             commands::fs::trash_item,
             commands::fs::readdir,

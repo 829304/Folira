@@ -1,10 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const invoke = vi.fn()
 const ask = vi.fn()
-const save = vi.fn()
 const open = vi.fn()
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(...args) }))
-vi.mock('@tauri-apps/plugin-dialog', () => ({ ask, save, open }))
+vi.mock('@tauri-apps/plugin-dialog', () => ({ ask, open }))
 const deferred = () => {
   let release!: () => void
   const promise = new Promise<void>((resolve) => { release = resolve })
@@ -16,7 +15,6 @@ beforeEach(() => {
   Object.assign(window, { path: { sep: '/' }, electron: { ipcRenderer: { send: vi.fn(), on: vi.fn() } } })
   invoke.mockReset().mockResolvedValue(false)
   ask.mockReset().mockResolvedValue(false)
-  save.mockReset().mockResolvedValue(null)
   open.mockReset().mockResolvedValue(null)
 })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
@@ -50,14 +48,13 @@ describe('rename and move preserve tab and watch identity', () => {
     await files.renameOpenFile(rename, dispatch)
     await vi.advanceTimersByTimeAsync(200)
     expect(invoke).toHaveBeenCalledWith('move_path', { src: rename.pathname, dest: rename.newPathname })
-    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [{ id: 'a', pathname: '/docs/new.md', filename: 'new.md' }])
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [{ id: 'a', pathname: '/docs/new.md', filename: 'new.md', pathOnly: true }])
     expect(watched()).toEqual(['/docs/new.md'])
   })
 
   it.each(['rename', 'move'] as const)('%s failure keeps the old watch and reports an error', async(action) => {
     const files = await load()
-    save.mockResolvedValue('/docs/new.md')
-    invoke.mockImplementation((command: string) => command === 'move_path'
+    invoke.mockImplementation((command: string) => command === (action === 'rename' ? 'move_path' : 'move_open_document')
       ? Promise.reject(new Error('permission denied'))
       : Promise.resolve(false))
     const dispatch = vi.fn()
@@ -71,12 +68,12 @@ describe('rename and move preserve tab and watch identity', () => {
 
   it.each(['rename', 'move'] as const)('%s updates identity only after the filesystem operation completes', async(action) => {
     const files = await load()
-    save.mockResolvedValue('/docs/new.md')
     const move = deferred()
     let started!: () => void
     const moving = new Promise<void>((resolve) => { started = resolve })
     invoke.mockImplementation((command: string) => {
       if (command === 'move_path') { started(); return move.promise }
+      if (command === 'move_open_document') { started(); return move.promise.then(() => '/other/new.md') }
       return Promise.resolve(false)
     })
     const dispatch = vi.fn()
@@ -87,13 +84,17 @@ describe('rename and move preserve tab and watch identity', () => {
     move.release()
     await task
     await vi.advanceTimersByTimeAsync(200)
-    expect(watched()).toEqual(['/docs/new.md'])
-    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', expect.anything())
+    expect(watched()).toEqual([action === 'rename' ? '/docs/new.md' : '/other/new.md'])
+    if (action === 'move') {
+      expect(invoke).toHaveBeenCalledWith('move_open_document', { src: rename.pathname })
+      expect(invoke.mock.calls.some(([command]) => command === 'move_path')).toBe(false)
+    }
+    expect(dispatch).toHaveBeenCalledWith('mt::set-pathname', [expect.objectContaining({ pathOnly: true })])
   })
 
   it.each([null, '/docs/old.md'])('moving to %j does not touch the filesystem or tab', async(destination) => {
     const files = await load()
-    save.mockResolvedValue(destination)
+    invoke.mockResolvedValue(destination)
     const dispatch = vi.fn()
     await files.moveOpenFileTo(rename, dispatch)
     expect(invoke.mock.calls.some(([command]) => command === 'move_path')).toBe(false)
@@ -113,7 +114,7 @@ describe('rename and move preserve tab and watch identity', () => {
   it('moving a draft without a path never opens a native save dialog', async() => {
     const files = await load()
     await files.moveOpenFileTo({ id: 'a', pathname: '' }, vi.fn())
-    expect(save).not.toHaveBeenCalled()
+    expect(invoke.mock.calls.some(([command]) => command === 'move_open_document')).toBe(false)
   })
 
   it('image selection returns the original Unicode path from the native picker', async() => {

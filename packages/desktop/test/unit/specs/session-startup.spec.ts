@@ -104,13 +104,8 @@ const setup = async(overrides: {
     async(pathname: string, _options: unknown, options: { selected?: boolean } = {}) => {
       if (failing.has(pathname)) return false
       const store = useEditorStore()
-      const existing = store.tabs.find(
-        (candidate) => candidate.pathname.toLowerCase() === pathname.toLowerCase()
-      )
-      if (existing) {
-        if (options.selected !== false) store.UPDATE_CURRENT_FILE(existing)
-        return true
-      }
+      // The production bridge always forwards the read to the store, even on
+      // a duplicate. Only the store should decide whether to activate a tab.
       store.NEW_TAB_WITH_CONTENT({
         markdownDocument: documentFor(pathname) as never,
         options: {},
@@ -287,6 +282,30 @@ describe('restoring a session', () => {
       '/docs/b.md'
     ])
     expect(editor.currentFile?.pathname).toBe('/docs/d.md')
+  })
+
+  it('does not refocus a duplicate tab read in the background', async() => {
+    const { startup, editor } = await setup({ tabs: ['/docs/a.md'], active: '/docs/a.md' })
+    const running = startup.startStartupSession()
+    await openFileAsTab('/docs/a.md', {}, { selected: true })
+    await openFileAsTab('/docs/b.md', {}, { selected: true })
+    await running
+
+    expect(editor.tabs.map((tab) => tab.pathname)).toEqual(['/docs/a.md', '/docs/b.md'])
+    expect(editor.currentFile?.pathname).toBe('/docs/b.md')
+    await openFileAsTab('/docs/a.md', {}, { selected: true })
+    expect(editor.currentFile?.pathname).toBe('/docs/a.md')
+  })
+
+  it('keeps a user-created blank tab selected during background reads', async() => {
+    const { startup, editor } = await setup({ tabs: ['/docs/a.md'], active: '/docs/a.md' })
+    const running = startup.startStartupSession()
+    editor.NEW_UNTITLED_TAB({})
+    const blankId = editor.currentFile?.id
+    await running
+
+    expect(editor.tabs.map((tab) => tab.pathname)).toEqual(['', '/docs/a.md'])
+    expect(editor.currentFile?.id).toBe(blankId)
   })
 
   it('does not switch projects after a slow directory check lost ownership', async() => {

@@ -4,7 +4,7 @@
       <h6>{{ t('preferences.image.uploader.picgoCore.title') }}</h6>
       <button
         class="picgo-core-panel__choose"
-        :disabled="probing"
+        :disabled="probing || choosing"
         :title="t('preferences.image.uploader.picgoCore.choose')"
         @click="choose"
       >
@@ -99,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { usePreferencesStore } from '@/store/preferences'
@@ -107,6 +107,7 @@ import { uploadErrorMessage, type PicgoCoreProbe } from '@/tauri-bridge/upload'
 import {
   canProbePicgoCore,
   canTestPicgoCore,
+  createCoreRequests,
   normalizeCorePath,
   picgoCoreUiStatus,
   restoreSelectedSession
@@ -120,8 +121,8 @@ const { picgoCorePath } = storeToRefs(preferenceStore)
 const path = ref('')
 /** True only after the native picker returned the current path in this session. */
 const selectedThisSession = ref(false)
-/** Bumped by every pick/probe so a late status read cannot overwrite newer state. */
-const sessionStatusRead = ref(0)
+const requests = createCoreRequests()
+const choosing = ref(false)
 const probe = ref<PicgoCoreProbe | null>(null)
 const probing = ref(false)
 const testing = ref(false)
@@ -132,10 +133,10 @@ const status = computed(() =>
   picgoCoreUiStatus(path.value, probe.value, probing.value, selectedThisSession.value)
 )
 const canProbe = computed(() =>
-  canProbePicgoCore(path.value, probing.value, selectedThisSession.value)
+  !choosing.value && !testing.value && canProbePicgoCore(path.value, probing.value, selectedThisSession.value)
 )
 const canTest = computed(() =>
-  canTestPicgoCore(
+  !choosing.value && canTestPicgoCore(
     path.value,
     probe.value,
     probing.value,
@@ -190,7 +191,11 @@ const needsSelectionHint = computed((): string =>
     : ''
 )
 
-const resetProof = (): void => {
+const resetSelection = (): void => {
+  requests.invalidate()
+  testing.value = false
+  probing.value = false
+  probe.value = null
   verifiedUrl.value = null
   errorMessage.value = null
 }
@@ -205,11 +210,11 @@ const resetProof = (): void => {
 const restoreSessionStatus = async (value: string): Promise<void> => {
   const normalized = normalizeCorePath(value)
   if (!normalized) return
-  const read = ++sessionStatusRead.value
+  const current = requests.start()
   try {
     const session = await window.uploader.picgoCoreSessionStatus(normalized)
     // A pick or probe made while this read was in flight owns the state now.
-    if (read !== sessionStatusRead.value || probing.value) return
+    if (!current()) return
     if (normalizeCorePath(path.value) !== normalized) return
     const restored = restoreSelectedSession(session)
     selectedThisSession.value = restored.selected
@@ -223,40 +228,43 @@ const detect = async (): Promise<void> => {
   const value = normalizeCorePath(path.value)
   // Only a path the native picker returned in this process is probe-able: a
   // persisted path has not been authorized by the shell's process-local gate.
-  if (!value || !selectedThisSession.value || probing.value) return
+  if (!value || !selectedThisSession.value || probing.value || testing.value) return
 
-  sessionStatusRead.value++
+  resetSelection()
+  const current = requests.start()
   path.value = value
-  probe.value = null
-  resetProof()
   probing.value = true
   try {
     const result = await window.uploader.picgoCoreProbe(value)
+    if (!current()) return
     probe.value = result
     if (result.status !== 'ready' && result.detail) errorMessage.value = result.detail
   } catch (error) {
+    if (!current()) return
     probe.value = { status: 'pathInvalid', detail: uploadErrorMessage(error) }
     errorMessage.value = uploadErrorMessage(error)
   } finally {
-    probing.value = false
+    if (current()) probing.value = false
   }
 }
 
 const choose = async (): Promise<void> => {
+  if (choosing.value || probing.value) return
+  choosing.value = true
   try {
     // The native command records the pick and authorizes it for this process;
     // the renderer never receives a path it may execute without that.
     const selected = await window.uploader.pickPicgoCorePath()
     if (typeof selected !== 'string' || !normalizeCorePath(selected)) return
-    sessionStatusRead.value++
+    resetSelection()
     path.value = normalizeCorePath(selected)
     selectedThisSession.value = true
-    probe.value = null
-    resetProof()
     preferenceStore.SET_USER_DATA({ type: 'picgoCorePath', value: path.value })
     await detect()
   } catch (error) {
     errorMessage.value = uploadErrorMessage(error)
+  } finally {
+    choosing.value = false
   }
 }
 
@@ -267,16 +275,21 @@ const testUpload = async (): Promise<void> => {
   // explicit confirmation; cancelling leaves the current status untouched.
   if (!window.confirm(t('preferences.image.uploader.picgoServer.testWarning'))) return
 
+  const current = requests.start()
   testing.value = true
-  resetProof()
+  verifiedUrl.value = null
+  errorMessage.value = null
   try {
-    verifiedUrl.value = await window.uploader.picgoCoreTestUpload(value)
+    const url = await window.uploader.picgoCoreTestUpload(value)
+    if (current()) verifiedUrl.value = url
   } catch (error) {
-    errorMessage.value = uploadErrorMessage(error)
+    if (current()) errorMessage.value = uploadErrorMessage(error)
   } finally {
-    testing.value = false
+    if (current()) testing.value = false
   }
 }
+
+onUnmounted(requests.invalidate)
 
 onMounted(() => {
   path.value = typeof picgoCorePath.value === 'string' ? picgoCorePath.value : ''
@@ -297,8 +310,7 @@ watch(picgoCorePath, (stored) => {
   if (normalizeCorePath(next) === normalizeCorePath(path.value)) return
   path.value = next
   selectedThisSession.value = false
-  probe.value = null
-  resetProof()
+  resetSelection()
   // Another window may have selected and probed this path in this process.
   if (next) restoreSessionStatus(next).catch(() => undefined)
 })

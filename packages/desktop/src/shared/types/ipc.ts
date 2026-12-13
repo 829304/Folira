@@ -270,6 +270,8 @@ export interface IpcMainEventChannels {
     id: string
     pathname: string
     filename: string
+    /** A move or rename updates the path without writing the editor buffer. */
+    pathOnly?: boolean
     encoding?: FileEncoding
     /** False when only the written location is known but the body is still dirty. */
     isSaved?: boolean

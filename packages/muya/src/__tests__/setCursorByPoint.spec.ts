@@ -48,13 +48,16 @@ describe('setCursorByPoint', () => {
     it('places the caret at the text node under the drop point', () => {
         const muya = bootMuya('alpha paragraph\n');
         const block = firstBlock(muya);
-        const content = block.domNode.matches('.mu-content')
-            ? block.domNode
-            : block.domNode.querySelector('.mu-content');
-        const text = content?.firstChild;
-        expect(text).toBeTruthy();
-        caretDocument.caretRangeFromPoint = () =>
-            ({ startContainer: text!, startOffset: 2 }) as Range;
+        const node = block.domNode;
+        if (!node)
+            throw new Error('The first block was not mounted');
+        const content = node.matches('.mu-content') ? node : node.querySelector('.mu-content');
+        const text = content && document.createTreeWalker(content, NodeFilter.SHOW_TEXT).nextNode();
+        if (!text)
+            throw new Error('Missing caret text node');
+        const range = document.createRange();
+        range.setStart(text, 2);
+        caretDocument.caretRangeFromPoint = () => range;
 
         expect(muya.setCursorByPoint(40, 30)).toBe(true);
         expect(block.getCursor()?.start.offset).toBe(2);

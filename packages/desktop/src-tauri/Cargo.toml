@@ -53,6 +53,8 @@ base64 = "0.23"
 # The upload only accepts a path, so the decoded image lives in a temp file that
 # has to disappear even when the request fails.
 tempfile = "3"
+# Stream image copies into content-addressed attachments.
+sha2 = "0.10"
 # Preview requests put the absolute image path in the custom-protocol URL.
 percent-encoding = "2"
 pulldown-cmark = "0.12"

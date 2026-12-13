@@ -103,7 +103,9 @@ pub fn decode_text(bytes: &[u8], tld: Option<&[u8]>) -> (String, TextEncoding) {
 /// one we have no mapping for. Only the ambiguous CJK cases are worth naming:
 /// those are the ones where two encodings fit the same bytes.
 fn region_hint() -> Option<&'static [u8]> {
-    let locale = sys_locale::get_locale()?.to_ascii_lowercase().replace('_', "-");
+    let locale = sys_locale::get_locale()?
+        .to_ascii_lowercase()
+        .replace('_', "-");
     let mut parts = locale.split('-');
     let language = parts.next()?;
     let region = parts.last().unwrap_or("");
@@ -122,7 +124,10 @@ fn region_hint() -> Option<&'static [u8]> {
 }
 
 fn enc(name: &str, is_bom: bool) -> TextEncoding {
-    TextEncoding { encoding: name.to_string(), is_bom }
+    TextEncoding {
+        encoding: name.to_string(),
+        is_bom,
+    }
 }
 
 /// Translate encoding_rs's WHATWG label into the spelling iconv-lite used, which
@@ -212,8 +217,7 @@ pub fn load_markdown(
     let markdown = raw.replace("\r\n", "\n");
     // The document is LF from here on. If the file was not, saving has to put
     // it back — unless the user asked for every file to be normalised.
-    let adjust_line_ending_on_save =
-        !auto_normalize_line_endings && line_ending != "lf";
+    let adjust_line_ending_on_save = !auto_normalize_line_endings && line_ending != "lf";
 
     Ok(MarkdownDocument {
         trim_trailing_newline: trailing_newlines(&markdown),
@@ -256,11 +260,12 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn write_temp(name: &str, bytes: &[u8]) -> String {
-        let path = std::env::temp_dir().join(name);
+    fn write_temp(name: &str, bytes: &[u8]) -> (tempfile::TempDir, String) {
+        let temp = crate::commands::test_dir();
+        let path = temp.path().join(name);
         let mut f = fs::File::create(&path).unwrap();
         f.write_all(bytes).unwrap();
-        path.to_string_lossy().into_owned()
+        (temp, path.to_string_lossy().into_owned())
     }
 
     #[test]
@@ -282,7 +287,7 @@ mod tests {
         for unit in "# A\r\n".encode_utf16() {
             bytes.extend_from_slice(&unit.to_le_bytes());
         }
-        let path = write_temp("mt-utf16-bom.md", &bytes);
+        let (_temp, path) = write_temp("mt-utf16-bom.md", &bytes);
         let document = load_markdown(&path, "lf", false).unwrap();
 
         assert_eq!(document.markdown, "# A\n");
@@ -368,18 +373,24 @@ mod tests {
 
     #[test]
     fn detects_crlf_and_normalises_the_document_to_lf() {
-        let path = write_temp("mt-crlf.md", b"# A\r\n\r\ntext\r\n");
+        let (_temp, path) = write_temp("mt-crlf.md", b"# A\r\n\r\ntext\r\n");
         let doc = load_markdown(&path, "lf", false).unwrap();
 
         assert_eq!(doc.line_ending, "crlf");
-        assert!(doc.adjust_line_ending_on_save, "a CRLF file must be written back as CRLF");
-        assert!(!doc.markdown.contains('\r'), "the document itself is always LF");
+        assert!(
+            doc.adjust_line_ending_on_save,
+            "a CRLF file must be written back as CRLF"
+        );
+        assert!(
+            !doc.markdown.contains('\r'),
+            "the document itself is always LF"
+        );
         assert!(!doc.is_mixed_line_endings);
     }
 
     #[test]
     fn normalising_every_file_turns_the_save_adjustment_off() {
-        let path = write_temp("mt-crlf-norm.md", b"# A\r\ntext\r\n");
+        let (_temp, path) = write_temp("mt-crlf-norm.md", b"# A\r\ntext\r\n");
         let doc = load_markdown(&path, "lf", true).unwrap();
 
         assert_eq!(doc.line_ending, "crlf");
@@ -388,7 +399,7 @@ mod tests {
 
     #[test]
     fn flags_mixed_line_endings() {
-        let path = write_temp("mt-mixed.md", b"# A\r\ntext\nmore\r\n");
+        let (_temp, path) = write_temp("mt-mixed.md", b"# A\r\ntext\nmore\r\n");
         let doc = load_markdown(&path, "lf", false).unwrap();
 
         assert!(doc.is_mixed_line_endings);
@@ -406,7 +417,7 @@ mod tests {
 
     #[test]
     fn refuses_utf32_that_shares_the_utf16le_prefix() {
-        let path = write_temp(
+        let (_temp, path) = write_temp(
             "mt-utf32le.md",
             &[0xff, 0xfe, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00],
         );
@@ -418,9 +429,11 @@ mod tests {
     fn refuses_binary_content_instead_of_mojibaking_it() {
         // A PNG header. chardetng always returns *some* encoding, so without
         // the NUL check this would open as a document full of noise.
-        let path = write_temp(
+        let (_temp, path) = write_temp(
             "mt-binary.md",
-            &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d],
+            &[
+                0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+            ],
         );
         let err = load_markdown(&path, "lf", false).unwrap_err();
         assert!(err.contains("not a text"), "unexpected message: {err}");
@@ -428,7 +441,8 @@ mod tests {
 
     #[test]
     fn reports_a_missing_file_rather_than_panicking() {
-        let missing = std::env::temp_dir().join("mt-does-not-exist-9d2f.md");
+        let temp = crate::commands::test_dir();
+        let missing = temp.path().join("missing.md");
         assert!(load_markdown(&missing.to_string_lossy(), "lf", false).is_err());
     }
 }

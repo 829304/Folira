@@ -22,7 +22,7 @@ import {
 } from '@/util/imageUpload'
 
 const preferences: UploadImagePreferences = { currentUploader: 'picgo', cliScript: '' }
-const saveAsCopy = vi.fn(async(_src: string, _dest: string) => undefined)
+const saveAsCopy = vi.fn(async(_src: string, directory: string) => directory + '/digest.png')
 
 const taskInput = (targetId: string, tabId = 'tab-a') => ({
   taskId: targetId,
@@ -30,6 +30,7 @@ const taskInput = (targetId: string, tabId = 'tab-a') => ({
   targetId,
   alt: '',
   title: '',
+  fallbackImage: 'data:image/png;base64,AAAA',
   localImage: `/tmp/${targetId}.png`,
   localSrc: `/tmp/${targetId}.png`,
   docPathname: '/tmp/doc.md',
@@ -45,13 +46,14 @@ beforeEach(() => {
       dirname: (path: string) => string
       basename: (path: string) => string
       resolve: (...parts: string[]) => string
+      relative: (from: string, to: string) => string
       isAbsolute: (path: string) => boolean
     }
     electron?: { paths?: { userData?: string } }
     fileUtils?: {
       ensureDir: (path: string) => Promise<void>
       pathExists: (path: string) => Promise<boolean>
-      copy: (src: string, dest: string) => Promise<void>
+      copyImageAttachment: typeof saveAsCopy
       readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
     }
   }
@@ -61,14 +63,15 @@ beforeEach(() => {
     dirname: (path: string) => path.split('/').slice(0, -1).join('/') || '/',
     basename: (path: string) => path.split('/').pop() || path,
     resolve: (...parts: string[]) => parts.filter(Boolean).join('/'),
+    relative: (from, to) => to.slice(from.length + 1),
     isAbsolute: (path: string) => path.startsWith('/') || /^[A-Za-z]:\//.test(path)
   }
   w.electron = { paths: { userData: 'C:/Users/me/AppData/Folira' } }
   saveAsCopy.mockClear()
   w.fileUtils = {
     ensureDir: async() => undefined,
-    pathExists: async() => false,
-    copy: saveAsCopy,
+    pathExists: async(path: string) => !path.startsWith('/new/'),
+    copyImageAttachment: saveAsCopy,
     readFile: async() => new Uint8Array([1, 2, 3])
   }
 })
@@ -78,6 +81,19 @@ afterEach(() => {
 })
 
 describe('image upload task state', () => {
+  it('restores the original alt after undo without replaying a finished upload', async() => {
+    const task = createImageUploadTask({ ...taskInput('loading-undo'), alt: 'screenshot' })
+    task.status = 'done'
+    settleImageUploadTask(task, 'https://example.test/new.png')
+    const undo = '![loading-undo](assets/local.png "user title")'
+    const clean = '![screenshot](assets/local.png "user title")'
+    expect(materializePendingImageLocals('tab-a', undo)).toBe(clean)
+    expect(await materializePendingImageLocalsForSave('tab-a', undo, '/docs/note.md')).toBe(clean)
+    expect(materializePendingImageLocals('tab-b', undo)).toBe(undo)
+    expect(materializePendingImageLocals('tab-a', '`' + undo + '`')).toBe('`' + undo + '`')
+    cancelImageUploadTasksForTab('tab-a')
+    expect(materializePendingImageLocals('tab-a', undo)).toBe(undo)
+  })
   it('keeps two images in the same tab as independent tasks', async() => {
     const first = createImageUploadTask(taskInput('loading-a'))
     const second = createImageUploadTask(taskInput('loading-b'))
@@ -188,6 +204,35 @@ describe('image upload task state', () => {
     )).toBe('![](assets/hash.png)\n')
   })
 
+  it('retains a hand-edited source while removing the marker even after a remote result arrives', async() => {
+    const task = createImageUploadTask({ ...taskInput('loading-edit'), alt: 'chart' })
+    const input = '![loading-edit](https://user/new.png "edited")'
+    const expected = '![chart](https://user/new.png "edited")'
+    expect(await materializePendingImageLocalsForSave('tab-a', input, '/new/doc.md')).toBe(expected)
+    expect(saveAsCopy).not.toHaveBeenCalled()
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn/old.png'
+    expect(materializePendingImageLocals('tab-a', input)).toBe(expected)
+  })
+
+  it('saves a resized attachment and preserves alignment, width, title and surrounding markup', async() => {
+    const task = createImageUploadTask({
+      ...taskInput('loading-html'),
+      localSrc: '/old/assets/image.png',
+      localMarkdownSrc: 'assets/image.png',
+      alt: 'A & B'
+    })
+    const tag = '<img src="assets/image.png" alt="loading-html" width="123" data-align="left" title="A &amp; B" />'
+    const prefix = `<!-- ${tag} -->\n\n\`${tag}\`\n\n`
+    const saved = await materializePendingImageLocalsForSave('tab-a', prefix + tag, '/new/note.md')
+    expect(saveAsCopy).toHaveBeenCalledOnce()
+    expect(saved).toBe(prefix + tag.replace('loading-html', 'A &amp; B').replace('image.png', 'digest.png'))
+    task.status = 'ready'
+    task.finalSrc = 'https://cdn/old.png'
+    expect(materializePendingImageLocals('tab-a', tag.replace('assets/image.png', 'manual.png')))
+      .toBe(tag.replace('assets/image.png', 'manual.png').replace('loading-html', 'A &amp; B'))
+  })
+
   it('does not replace a marker inside a fenced block in a blockquote', () => {
     const task = createImageUploadTask({
       ...taskInput('loading-quote'),
@@ -270,17 +315,26 @@ describe('image upload task state', () => {
     })
     task.status = 'uploading'
 
+    const afterWrite: Array<() => void> = []
     const result = await materializePendingImageLocalsForSave(
       'tab-a',
-      '![loading-save-as](data:image/png;base64,AAAA)\n',
-      '/new/docs/note.md'
+      '![loading-save-as](assets/image.png)\n',
+      '/new/docs/note.md',
+      afterWrite
     )
 
-    expect(result).toBe('![](assets/7037807198c22a7d2b0807371d763779a84fdfcf-image.png)\n')
+    expect(result).toBe('![](assets/digest.png)\n')
     expect(saveAsCopy).toHaveBeenCalledWith(
       '/old/docs/assets/image.png',
-      '/new/docs/assets/7037807198c22a7d2b0807371d763779a84fdfcf-image.png'
+      '/new/docs/assets'
     )
+    expect(task.localSrc).toBe('/old/docs/assets/image.png')
+    afterWrite.forEach((adopt) => adopt())
+    expect(task.docPathname).toBe('/new/docs/note.md')
+    expect(task.localImage).toBe('/new/docs/assets/digest.png')
+    task.status = 'ready-local'
+    expect(materializePendingImageLocals('tab-a', '![loading-save-as](assets/image.png)'))
+      .toBe('![](assets/digest.png)')
   })
 
   it('skips a residual task whose image is no longer in the Markdown', async() => {
@@ -312,20 +366,8 @@ describe('image upload task state', () => {
       docPathname: '/old/docs/note.md'
     })
     task.status = 'uploading'
-    const w = window as unknown as {
-      fileUtils: {
-        ensureDir: (path: string) => Promise<void>
-        pathExists: (path: string) => Promise<boolean>
-        copy: (src: string, dest: string) => Promise<void>
-        readFile: (path: string, encoding?: string) => Promise<string | Uint8Array>
-      }
-    }
-    w.fileUtils = {
-      ...w.fileUtils,
-      readFile: async() => {
-        throw new Error('missing attachment')
-      }
-    }
+    // The attachment can disappear after pathExists, before the native copy.
+    saveAsCopy.mockRejectedValueOnce(new Error('missing attachment'))
 
     const result = await materializePendingImageLocalsForSave(
       'tab-a',
@@ -362,14 +404,14 @@ describe('image upload task state', () => {
 
     const result = await materializePendingImageLocalsForSave(
       'tab-a',
-      '![loading-path-fallback](data:image/png;base64,AAAA)\n',
+      '![loading-path-fallback](assets/image.png)\n',
       '/new/docs/note.md'
     )
 
-    expect(result).toBe('![](assets/7037807198c22a7d2b0807371d763779a84fdfcf-original.png)\n')
+    expect(result).toBe('![](assets/digest.png)\n')
     expect(saveAsCopy).toHaveBeenCalledWith(
       '/pictures/original.png',
-      '/new/docs/assets/7037807198c22a7d2b0807371d763779a84fdfcf-original.png'
+      '/new/docs/assets'
     )
   })
 
@@ -398,7 +440,7 @@ describe('image upload task state', () => {
 
     const result = await materializePendingImageLocalsForSave(
       'tab-a',
-      '![loading-normal-fallback](data:image/png;base64,AAAA)\n',
+      '![loading-normal-fallback](assets/image.png)\n',
       '/old/docs/note.md'
     )
 

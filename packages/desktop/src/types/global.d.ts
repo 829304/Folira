@@ -115,6 +115,7 @@ declare global {
     hasMarkdownExtension(filename: string): boolean
     isSamePathSync(a: string, b: string, isNormalized?: boolean): boolean
     isImageFile(p: string): Promise<boolean>
+    copyImageAttachment(src: string, directory: string): Promise<string>
     MARKDOWN_INCLUSIONS: string[]
   }
 

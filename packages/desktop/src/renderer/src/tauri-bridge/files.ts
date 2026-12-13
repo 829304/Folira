@@ -6,7 +6,7 @@
 // goes through the invoke routing table in ./index.ts.
 
 import { invoke } from '@tauri-apps/api/core'
-import { ask, save as showSaveDialog } from '@tauri-apps/plugin-dialog'
+import { ask } from '@tauri-apps/plugin-dialog'
 import pathe from 'pathe'
 
 import { t } from '@/i18n'
@@ -66,7 +66,7 @@ export const renameOpenFile = async(
   untrackOpenFile(pathname)
   trackOpenFile(newPathname)
   dispatchLocal('mt::set-pathname', [
-    { id, pathname: newPathname, filename: pathe.basename(newPathname) }
+    { id, pathname: newPathname, filename: pathe.basename(newPathname), pathOnly: true }
   ])
 }
 
@@ -83,11 +83,12 @@ export const moveOpenFileTo = async(
   const { id, pathname } = payload ?? {}
   if (!pathname) return
 
-  const destination = await showSaveDialog({ defaultPath: pathname })
-  if (!destination || destination === pathname) return
-
+  // Only a destination chosen by the native dialog can carry the document's
+  // image access to a different folder. A plain move_path cannot grant that.
+  let destination: string | null
   try {
-    await invoke('move_path', { src: pathname, dest: destination })
+    destination = await invoke<string | null>('move_open_document', { src: pathname })
+    if (!destination || destination === pathname) return
   } catch (err) {
     console.error(`[tauri-bridge] cannot move ${pathname}:`, err)
     notifyFailure(dispatchLocal, 'notifications.moveFailedTitle', pathAndReason(pathname, err))
@@ -97,7 +98,7 @@ export const moveOpenFileTo = async(
   untrackOpenFile(pathname)
   trackOpenFile(destination)
   dispatchLocal('mt::set-pathname', [
-    { id, pathname: destination, filename: pathe.basename(destination) }
+    { id, pathname: destination, filename: pathe.basename(destination), pathOnly: true }
   ])
 }
 

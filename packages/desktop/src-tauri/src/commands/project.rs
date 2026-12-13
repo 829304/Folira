@@ -16,7 +16,7 @@ use std::path::Path;
 use super::glob::{self, Exclusion};
 use std::time::UNIX_EPOCH;
 
-const MARKDOWN_EXTENSIONS: [&str; 11] = [
+pub(crate) const MARKDOWN_EXTENSIONS: [&str; 11] = [
     "markdown", "mdown", "mkdn", "md", "mkd", "mdwn", "mdtxt", "mdtext", "mdx", "text", "txt",
 ];
 
@@ -154,7 +154,8 @@ mod tests {
 
     #[test]
     fn scanning_a_real_tree_preserves_parent_order_and_excludes_ignored_subtrees() {
-        let root = std::env::temp_dir().join(format!("folira-project-tree-{}", std::process::id()));
+        let temp = crate::commands::test_dir();
+        let root = temp.path();
         for folder in ["notes", "node_modules", ".git", "drafts", ".github"] {
             let path = root.join(folder);
             std::fs::create_dir_all(&path).unwrap();
@@ -166,7 +167,6 @@ mod tests {
             root.to_string_lossy().into_owned(),
             vec!["drafts".to_string()],
         );
-        let _ = std::fs::remove_dir_all(&root);
         let entries = result.unwrap();
         assert_eq!(entries.len(), 4);
         assert_eq!(entries.iter().filter(|entry| entry.is_directory).count(), 2);
@@ -186,8 +186,8 @@ mod tests {
 
     #[test]
     fn missing_project_root_is_reported_to_the_caller() {
-        let root =
-            std::env::temp_dir().join(format!("folira-project-missing-{}", std::process::id()));
+        let temp = crate::commands::test_dir();
+        let root = temp.path().join("missing");
         let error = scan_project(root.to_string_lossy().into_owned(), Vec::new());
         assert!(matches!(error, Err(message) if message.contains("Not a directory")));
     }

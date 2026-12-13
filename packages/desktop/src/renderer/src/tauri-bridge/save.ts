@@ -347,7 +347,8 @@ const saveDocumentNow = async(
   // A background tab with an upload still waiting has no mounted Muya target
   // to receive the finished local copy. Materialize against the snapshot whose
   // revision was just verified above.
-  const markdown = await materializePendingImageLocalsForSave(id, rawMarkdown, filePath)
+  const afterWrite: Array<() => void> = []
+  const markdown = await materializePendingImageLocalsForSave(id, rawMarkdown, filePath, afterWrite)
 
   try {
     await writeMarkdownFile(filePath, markdown, writeOptions)
@@ -362,6 +363,7 @@ const saveDocumentNow = async(
   // tab backwards. A content-only edit still needs the path/encoding that were
   // actually written, while remaining dirty.
   if (!isDocumentStateCurrent(id, startStateRevision)) return null
+  for (const adoptAttachment of afterWrite) adoptAttachment()
   const contentStale = !isDocumentRevisionCurrent(id, startRevision)
   const savedHistoryId = options?.historyId
 

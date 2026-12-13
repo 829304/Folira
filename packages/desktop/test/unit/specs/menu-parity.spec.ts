@@ -30,7 +30,8 @@ const bar = readFileSync(BAR, 'utf-8')
 // which is why the bar does not draw them. `app:*` ids live in the macOS
 // application menu, which only exists there — the custom bar never draws it, and
 // Windows/Linux quit by closing the last window.
-const nativeIds = new Set(all(native, /item\(app,\s*"([^"]+)"/g))
+// rustfmt wraps long calls onto multiple lines, including the first argument.
+const nativeIds = new Set(all(native, /\bitem\(\s*app,\s*"([^"]+)"/g))
 const barIds = new Set(all(bar, /id:\s*'([^']+)'/g))
 
 describe('the two menus', () => {

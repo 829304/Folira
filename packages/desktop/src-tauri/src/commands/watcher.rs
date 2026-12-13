@@ -13,17 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use notify::event::{CreateKind, ModifyKind, RemoveKind};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager};
 
 use super::glob::{self, Exclusion};
-use super::project::is_skipped_dir;
-
-const MARKDOWN_EXTENSIONS: [&str; 11] = [
-    "markdown", "mdown", "mkdn", "md", "mkd", "mdwn", "mdtxt", "mdtext", "mdx", "text", "txt",
-];
+use super::project::{is_skipped_dir, MARKDOWN_EXTENSIONS};
 
 /// Debounce window. Editors write a file in several syscalls, and a save would
 /// otherwise arrive as a burst of identical `change` events.
@@ -143,7 +139,10 @@ fn emit_removed(app: &AppHandle, path: &Path) {
     let pathname = path.to_string_lossy().into_owned();
     // The path is gone, so its kind can only be guessed from the name. Send
     // both: the tree drops whichever does not match anything it holds.
-    emit(app, json!({ "type": "unlink", "change": { "pathname": pathname } }));
+    emit(
+        app,
+        json!({ "type": "unlink", "change": { "pathname": pathname } }),
+    );
     emit(
         app,
         json!({ "type": "unlinkDir", "change": { "pathname": pathname } }),
@@ -208,11 +207,7 @@ fn activate_project_access(access: &super::image_access::ImageAccess, path: &str
 }
 
 #[tauri::command]
-pub fn watch_project(
-    app: AppHandle,
-    path: String,
-    exclusions: Vec<String>,
-) -> Result<(), String> {
+pub fn watch_project(app: AppHandle, path: String, exclusions: Vec<String>) -> Result<(), String> {
     let root = std::path::PathBuf::from(&path);
     if !root.is_dir() {
         return Err(format!("Not a directory: {path}"));
@@ -236,12 +231,12 @@ pub fn watch_project(
     }
 
     let handle = app.clone();
-    let mut watcher = notify::recommended_watcher(move |result: notify::Result<Event>| match result
-    {
-        Ok(event) => handle_event(&handle, event),
-        Err(err) => eprintln!("[watcher] {err}"),
-    })
-    .map_err(|e| e.to_string())?;
+    let mut watcher =
+        notify::recommended_watcher(move |result: notify::Result<Event>| match result {
+            Ok(event) => handle_event(&handle, event),
+            Err(err) => eprintln!("[watcher] {err}"),
+        })
+        .map_err(|e| e.to_string())?;
 
     watcher
         .configure(notify::Config::default().with_poll_interval(DEBOUNCE))
@@ -254,10 +249,9 @@ pub fn watch_project(
     // alive past the end of this call.
     let mut active = active_watcher().lock().map_err(|e| e.to_string())?;
     *active = Some(watcher);
-    *active_watch_root().lock().map_err(|e| e.to_string())? = Some(
-        std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone()),
-    );
-Ok(())
+    *active_watch_root().lock().map_err(|e| e.to_string())? =
+        Some(std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone()));
+    Ok(())
 }
 
 #[tauri::command]
@@ -265,11 +259,13 @@ pub fn unwatch_project(app: AppHandle, path: Option<String>) {
     // A late release for the previous project must not tear down the new
     // project's watch; only a release that owns the watched root may proceed.
     let requested = path.as_ref().map(std::path::PathBuf::from);
-    let watched = active_watch_root().lock().ok().and_then(|root| root.clone());
+    let watched = active_watch_root()
+        .lock()
+        .ok()
+        .and_then(|root| root.clone());
     let owns_watch = match (requested.as_ref(), watched.as_ref()) {
         (Some(requested), Some(watched)) => {
-            std::fs::canonicalize(requested).ok().as_ref() == Some(watched)
-                || requested == watched
+            std::fs::canonicalize(requested).ok().as_ref() == Some(watched) || requested == watched
         }
         (Some(_), None) => true,
         (None, _) => true,
@@ -406,7 +402,9 @@ mod tests {
 
     #[test]
     fn activation_does_not_depend_on_watcher_setup() {
-        let _guard = crate::commands::image_access::TEST_STATE_LOCK.lock().unwrap();
+        let _guard = crate::commands::image_access::TEST_STATE_LOCK
+            .lock()
+            .unwrap();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("target")
             .join("watcher-activation");

@@ -142,6 +142,8 @@ import {
   createImageUploadTask,
   imageUploadTabIds,
   imageUploadTasksForTab,
+  localImageMarkdownSource,
+  matchesImageUploadSource,
   releaseDetachedImageUploadTasks,
   settleImageUploadTask,
   type ImageUploadSource,
@@ -955,6 +957,7 @@ const applyImageTaskSource = (task: ImageUploadTask, src: string, alt: string): 
   return !!editor.value.replaceImageByTarget(task.targetId, {
     src,
     alt,
+    acceptSource: (current: string) => matchesImageUploadSource(task, current),
     title: task.title,
     // A title can be edited while the upload is in flight; finishing the
     // upload must not overwrite it with the value captured at paste time.
@@ -973,10 +976,11 @@ const discardImageTask = (task: ImageUploadTask, fallbackSrc = task.localSrc): v
 const finishImageTaskLocally = (task: ImageUploadTask): void => {
   if (task.status === 'done' || task.status === 'discarded') return
 
+  const src = localImageMarkdownSource(task)
   if (imageTaskCanApply(task)) {
-    if (applyImageTaskTarget(task, task.localSrc)) {
+    if (applyImageTaskTarget(task, src)) {
       task.status = 'done'
-      settleImageUploadTask(task, task.localSrc)
+      settleImageUploadTask(task, src)
       return
     }
     discardImageTask(task)
@@ -988,7 +992,7 @@ const finishImageTaskLocally = (task: ImageUploadTask): void => {
   // the normal editor edit.
   task.status = 'ready-local'
   if (currentFile.value?.id !== task.tabId) {
-    settleImageUploadTask(task, task.localSrc)
+    settleImageUploadTask(task, src)
   }
 }
 
@@ -1145,19 +1149,6 @@ const startTargetedImageUpload = async (options: {
     return localSrc || (typeof options.image === 'string' ? options.image : '')
   }
 
-  if (localSrc && editor.value) {
-    // The placeholder DOM can be one frame behind the imageAction call, and a
-    // fast tab switch detaches it. Either way the upload still belongs to the
-    // target: normal completion or activation will resolve it by targetId.
-    const showLocalCopy = (): boolean => !!editor.value?.replaceImageByTarget(options.targetId, {
-      src: localMarkdownSrc || localSrc,
-      alt: options.targetId,
-      title: options.title,
-      preserveTitle: true
-    })
-    if (!showLocalCopy()) requestAnimationFrame(showLocalCopy)
-  }
-
   const task = createImageUploadTask({
     taskId: options.targetId,
     tabId: options.tabId,
@@ -1171,6 +1162,12 @@ const startTargetedImageUpload = async (options: {
     docPathname: options.docPathname,
     preferences: options.preferences
   })
+  if (localSrc && imageTaskCanApply(task)) {
+    // The placeholder DOM can be one frame behind the imageAction call.
+    const showLocalCopy = (): boolean =>
+      task.status === 'uploading' && applyImageTaskSource(task, localImageMarkdownSource(task), task.targetId)
+    if (!showLocalCopy()) requestAnimationFrame(showLocalCopy)
+  }
   // The engine awaits this promise; it remains pending while a failed upload
   // is waiting for the user's retry/discard choice.
   uploadImageTask(task).catch(() => undefined)
@@ -1187,13 +1184,13 @@ const flushImageTasksForTab = (tabId: string): void => {
       (task.status === 'uploading' || task.status === 'retryable') &&
       task.localSrc
     ) {
-      applyImageTaskSource(task, task.localMarkdownSrc || task.localSrc, task.targetId)
+      applyImageTaskSource(task, localImageMarkdownSource(task), task.targetId)
       continue
     }
     if (task.status !== 'ready' && task.status !== 'ready-local') continue
     const src = task.status === 'ready'
       ? task.finalSrc ?? ''
-      : task.localMarkdownSrc || task.localSrc
+      : localImageMarkdownSource(task)
     if (applyImageTaskTarget(task, src)) {
       task.status = 'done'
       task.finalSrc = src
@@ -1210,6 +1207,12 @@ const cancelImageTaskIfTabClosed = (tabIds: Set<string>): void => {
     if (!tabIds.has(tabId)) cancelImageUploadTasksForTab(tabId)
   }
 }
+
+// Save As can rebase the attachment of a still-running upload. Tab activation
+// and the source-mode handoff already handle documents that aren't mounted.
+watch(() => [currentFile.value?.id, currentFile.value?.pathname] as const, ([id, path], [oldId, oldPath]) => {
+  if (id && id === oldId && path && path !== oldPath) flushImageTasksForTab(id)
+})
 
 watch(
   () => tabs.value.map((tab) => tab.id),

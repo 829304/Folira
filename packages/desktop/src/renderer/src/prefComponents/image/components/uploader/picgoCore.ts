@@ -24,6 +24,19 @@ export type PicgoCoreUiStatus =
 export const normalizeCorePath = (value: unknown): string =>
   typeof value === 'string' ? value.trim() : ''
 
+// A re-pick of the same executable invalidates earlier checks too. Only the
+// latest operation may publish a result or clear another operation's busy flag.
+export const createCoreRequests = () => {
+  let generation = 0
+  return {
+    invalidate: () => { generation++ },
+    start: () => {
+      const ticket = ++generation
+      return () => ticket === generation
+    }
+  }
+}
+
 /**
  * A probe belongs to the exact path it ran against, and the backend only accepts
  * paths the native picker returned in this process. Callers clear the probe on

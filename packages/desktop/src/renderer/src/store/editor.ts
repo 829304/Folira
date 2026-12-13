@@ -158,6 +158,11 @@ export interface EditorState {
 
 const autoSaveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
+// The loader uses 2 for multiple final newlines and 3 for an empty file.
+// Both correspond to the command palette's "Disabled" value (3).
+const sameTrimPolicy = (a: number, b: number): boolean =>
+  a === b || (a >= 2 && b >= 2)
+
 export const useEditorStore = defineStore('editor', {
   state: (): EditorState => ({
     currentFile: null,
@@ -374,6 +379,7 @@ export const useEditorStore = defineStore('editor', {
       }
 
       // Update file content and restore some entries.
+      delete tab.pendingNewlineOptions
       Object.assign(tab, newFileState)
       tab.id = oldId
       tab.notifications = oldNotifications
@@ -619,10 +625,13 @@ export const useEditorStore = defineStore('editor', {
           window.DIRNAME = window.path.dirname(pathname)
         }
         if (tab) {
+          // A rename moves the old bytes on disk, including when the user
+          // changed the document while a native move dialog was open.
+          if (!fileInfo.pathOnly) delete tab.pendingNewlineOptions
           Object.assign(tab, {
             filename,
             pathname,
-            isSaved,
+            isSaved: fileInfo.pathOnly ? tab.isSaved : isSaved,
             ...(nextEncoding ? { encoding: nextEncoding } : {})
           })
           if (typeof savedHistoryId === 'number') {
@@ -639,6 +648,9 @@ export const useEditorStore = defineStore('editor', {
         (_, tabId, nextEncoding, isSaved = true, savedHistoryId?: number) => {
           const tab = this.tabs.find((f) => f.id === tabId)
           if (tab) {
+            // Even a content-stale receipt has the current output options.
+            // The bridge drops receipts with a stale stateRevision.
+            delete tab.pendingNewlineOptions
             if (nextEncoding) {
               tab.encoding = nextEncoding
               tab.stateRevision = (tab.stateRevision ?? 0) + 1
@@ -1388,12 +1400,12 @@ export const useEditorStore = defineStore('editor', {
         window.fileUtils.isSamePathSync(t.pathname, pathname ?? '')
       )
       if (existingTab) {
-        this.UPDATE_CURRENT_FILE(existingTab)
+        if (selected) this.UPDATE_CURRENT_FILE(existingTab)
         return
       }
 
       let keepTabBarState = false
-      if (currentFile) {
+      if (selected && currentFile) {
         const { isSaved, pathname: cfPath } = currentFile
         if (isSaved && !cfPath) {
           keepTabBarState = true
@@ -1542,20 +1554,18 @@ export const useEditorStore = defineStore('editor', {
           tab.lastSavedHistoryId !== tab.history.lastInitIndex) // Edge Case: Undo to original content (lastEditIndex === -1) after saving means we cant use the lastEditIndex. Compare it against the lastInitIndex instead.
       const isDirty = history === undefined ? markdown !== oldMarkdown : historyMarksDirty
       if (isDirty) {
+        if (tab.pendingNewlineOptions) tab.pendingNewlineOptions.contentSaved = false
         tab.isSaved = false
-        if (pathname && autoSave && isUtf8Encoding(tab.encoding)) {
-          const options = getOptionsFromState(tab)
-          this.HANDLE_AUTO_SAVE({
-            id,
-            filename,
-            pathname,
-            markdown,
-            options
-          })
-        }
       } else if (history !== undefined && tab.lastSavedHistoryId !== -1) {
         // Check here is to prevent it from overriding a restored .isSaved state
-        tab.isSaved = true // An undo can trigger this
+        if (tab.pendingNewlineOptions) tab.pendingNewlineOptions.contentSaved = true
+        tab.isSaved = !tab.pendingNewlineOptions // Undo only restores content.
+      }
+      // Undo can leave *only* a newline option dirty. Replace any delayed
+      // write captured before the undo with this revision.
+      const needsAutoSave = isDirty || (tab.pendingNewlineOptions && markdown !== oldMarkdown)
+      if (needsAutoSave && pathname && autoSave && isUtf8Encoding(tab.encoding)) {
+        this.HANDLE_AUTO_SAVE({ id, filename, pathname, markdown, options: getOptionsFromState(tab) })
       }
       debouncedSendBufferedState()
     },
@@ -1691,18 +1701,53 @@ export const useEditorStore = defineStore('editor', {
       })
     },
 
-    SET_LINE_ENDING(lineEnding: LineEnding | string): void {
-      if (!this.currentFile) return
-      const { lineEnding: oldLineEnding } = this.currentFile
-      if (lineEnding !== oldLineEnding) {
-        this.currentFile.lineEnding = lineEnding
-        this.currentFile.adjustLineEndingOnSave = lineEnding !== 'lf'
-        this.currentFile.stateRevision = (this.currentFile.stateRevision ?? 0) + 1
-        noteDocumentStateRevision(this.currentFile.id, this.currentFile.stateRevision)
-        this.currentFile.isSaved = true
-        this.UPDATE_LINE_ENDING_MENU()
-        debouncedSendBufferedState()
+    changeNewlineOptions(change: { lineEnding: string } | { trimTrailingNewline: number }): void {
+      this.flushActiveEditor()
+      const tab = this.currentFile
+      if (!tab) return
+      tab.pendingNewlineOptions ??= {
+        lineEnding: tab.lineEnding,
+        adjustLineEndingOnSave: tab.adjustLineEndingOnSave,
+        trimTrailingNewline: tab.trimTrailingNewline,
+        trailingNewlines: tab.markdown.match(/[\r\n]+$/)?.[0] ?? '',
+        contentSaved: tab.isSaved
       }
+      const saved = tab.pendingNewlineOptions
+      if ('lineEnding' in change) {
+        tab.lineEnding = change.lineEnding
+        tab.adjustLineEndingOnSave = tab.lineEnding === saved.lineEnding
+          ? saved.adjustLineEndingOnSave
+          : tab.lineEnding !== 'lf'
+        this.UPDATE_LINE_ENDING_MENU()
+      } else {
+        tab.trimTrailingNewline = sameTrimPolicy(change.trimTrailingNewline, saved.trimTrailingNewline)
+          ? saved.trimTrailingNewline
+          : change.trimTrailingNewline
+        // A save can follow immediately, without a content-change event.
+        const markdown = saved.contentSaved && tab.trimTrailingNewline === saved.trimTrailingNewline
+          ? trimTrailingNewlines(tab.markdown) + saved.trailingNewlines
+          : adjustTrailingNewlines(tab.markdown, tab.trimTrailingNewline)
+        if (markdown !== tab.markdown) {
+          tab.markdown = markdown
+          tab.revision = (tab.revision ?? 0) + 1
+          noteDocumentRevision(tab.id, tab.revision)
+        }
+      }
+      tab.stateRevision = (tab.stateRevision ?? 0) + 1
+      noteDocumentStateRevision(tab.id, tab.stateRevision)
+      const reverted = tab.lineEnding === saved.lineEnding && tab.trimTrailingNewline === saved.trimTrailingNewline
+      tab.isSaved = reverted && saved.contentSaved
+      if (reverted) delete tab.pendingNewlineOptions
+      if (!tab.isSaved && tab.pathname && usePreferencesStore().autoSave && isUtf8Encoding(tab.encoding)) {
+        const { id, filename, pathname, markdown } = tab
+        this.HANDLE_AUTO_SAVE({ id, filename, pathname, markdown, options: getOptionsFromState(tab) })
+      }
+      debouncedSendBufferedState()
+    },
+
+    SET_LINE_ENDING(lineEnding: LineEnding | string): void {
+      if (!this.currentFile || this.currentFile.lineEnding === lineEnding) return
+      this.changeNewlineOptions({ lineEnding })
     },
 
     LISTEN_FOR_SET_LINE_ENDING(): void {
@@ -1718,12 +1763,8 @@ export const useEditorStore = defineStore('editor', {
       bus.on('mt::set-final-newline', (value) => {
         if (!this.currentFile) return
         const { trimTrailingNewline } = this.currentFile
-        if (trimTrailingNewline !== value) {
-          this.currentFile.trimTrailingNewline = value as number
-          this.currentFile.stateRevision = (this.currentFile.stateRevision ?? 0) + 1
-          noteDocumentStateRevision(this.currentFile.id, this.currentFile.stateRevision)
-          this.currentFile.isSaved = true
-          debouncedSendBufferedState()
+        if (typeof value === 'number' && !sameTrimPolicy(trimTrailingNewline, value)) {
+          this.changeNewlineOptions({ trimTrailingNewline: value })
         }
       })
     },
@@ -1921,7 +1962,7 @@ const adjustTrailingNewlines = (
  * @param {string} text The text to trim.
  */
 const trimTrailingNewlines = (text: string): string => {
-  return text.replace(/[\r?\n]+$/, '')
+  return text.replace(/[\r\n]+$/, '')
 }
 
 interface ApplicationMenuState {

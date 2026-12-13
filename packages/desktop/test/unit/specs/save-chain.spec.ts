@@ -578,6 +578,49 @@ describe('saving a document', () => {
     delete getter.__FOLIRA_GET_TAB_SAVE_SNAPSHOT__
   })
 
+  it('adopts the copied image only when Save As successfully writes the document', async() => {
+    const { saveDocument } = await load()
+    const { createImageUploadTask, clearImageUploadTasks } = await import('@/services/imageUploadTasks')
+    const path = (await import('pathe')).default
+    const localSrc = '/old/assets/photo.png'
+    const file = { id: 'image-tab', filename: 'old.md', pathname: '/old/old.md', markdown: '![loading-1](assets/photo.png)' }
+    const task = createImageUploadTask({
+      taskId: 'loading-1',
+      targetId: 'loading-1',
+      tabId: file.id,
+      alt: 'photo',
+      title: '',
+      localSrc,
+      localMarkdownSrc: 'assets/photo.png',
+      localImage: localSrc,
+      docPathname: file.pathname,
+      preferences: { currentUploader: 'picgo' }
+    })
+    vi.stubGlobal('path', path)
+    vi.stubGlobal('fileUtils', {
+      pathExists: async() => true,
+      ensureDir: async() => undefined,
+      copyImageAttachment: async() => '/new/assets/digest.png'
+    })
+    try {
+      const dispatch = vi.fn()
+      await expect(saveDocument(file, dispatch, true)).resolves.toBeNull()
+      expect(task.localSrc).toBe(localSrc)
+      savePath = '/new/new.md'
+      invoke.mockResolvedValueOnce(savePath).mockRejectedValueOnce(new Error('write failed'))
+      await expect(saveDocument(file, dispatch, true)).resolves.toBeNull()
+      expect(task.localSrc).toBe(localSrc)
+      expect(task.docPathname).toBe(file.pathname)
+      await expect(saveDocument(file, dispatch, true)).resolves.toBe(savePath)
+      expect(task.localSrc).toBe('/new/assets/digest.png')
+      expect(task.localMarkdownSrc).toBe('assets/digest.png')
+      expect(task.docPathname).toBe(savePath)
+    } finally {
+      vi.unstubAllGlobals()
+      clearImageUploadTasks()
+    }
+  })
+
   it('adopts the path chosen for an untitled document', async() => {
     const { saveDocument } = await load()
     const dispatch = vi.fn()

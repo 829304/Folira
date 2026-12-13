@@ -12,6 +12,7 @@ use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Manager};
 
 use super::paths::is_image_path;
+use super::project::MARKDOWN_EXTENSIONS;
 
 #[cfg(test)]
 pub(crate) static TEST_STATE_LOCK: Mutex<()> = Mutex::new(());
@@ -54,10 +55,6 @@ fn canonical_dir(path: &Path) -> Option<PathBuf> {
     let canonical = std::fs::canonicalize(path).ok()?;
     canonical.is_dir().then_some(canonical)
 }
-
-const MARKDOWN_EXTENSIONS: [&str; 10] = [
-    "md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt",
-];
 
 fn is_markdown_file(path: &Path) -> bool {
     path.extension()
@@ -126,6 +123,56 @@ impl ImageAccess {
             .unwrap_or(false)
     }
 
+    /// Capture the identity before rename removes it. Moving a symlink moves
+    /// the link, not the document it resolves to.
+    pub(super) fn moving_document(path: &Path) -> Option<PathBuf> {
+        if !is_markdown_file(path) || !path.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        path.canonicalize().ok()
+    }
+
+    /// Apply only after the filesystem move succeeded. Generic move_path can
+    /// transfer a live document within its existing directory, never across
+    /// directories. Only the native Move To dialog can choose a new root.
+    pub(super) fn document_moved(&self, source: &Path, dest: &Path, picked: bool) {
+        let destination = Self::moving_document(dest).filter(|path| {
+            (picked || source.parent() == path.parent())
+                && dest.parent().and_then(canonical_dir).as_deref() == path.parent()
+        });
+        let Ok(mut state) = self.state.write() else {
+            return;
+        };
+        let trusted = state.native_documents.remove(source);
+        let open = state.open_files.remove(source);
+        let saved = source
+            .parent()
+            .is_some_and(|parent| state.save_roots.iter().any(|root| root == parent));
+        // A session-only open file still owns a root that must be released.
+        if !open && !trusted && !saved && !picked {
+            return;
+        }
+        let transfer = (trusted && open) || picked;
+        if transfer {
+            if let Some(path) = &destination {
+                state.native_documents.insert(path.clone());
+                state.open_files.insert(path.clone());
+            }
+        }
+        state.open_roots = state
+            .open_files
+            .iter()
+            .filter_map(|path| path.parent().map(Path::to_owned))
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        drop(state);
+        #[cfg(windows)]
+        if trusted || saved || picked {
+            native_store::document_moved(source, destination.as_deref(), transfer);
+        }
+    }
+
     /// Record one document actually read from disk.
     pub fn record_open_file(&self, file: &str) {
         let Ok(canonical) = std::fs::canonicalize(file) else {
@@ -188,7 +235,9 @@ impl ImageAccess {
             state.project_roots = vec![canonical.clone()];
             state.current_project = Some(canonical.clone());
             state.pending_project = None;
-            state.pending_project_dirs.retain(|directory| directory != &canonical);
+            state
+                .pending_project_dirs
+                .retain(|directory| directory != &canonical);
         }
     }
 
@@ -201,7 +250,10 @@ impl ImageAccess {
         };
         if let Ok(mut state) = self.state.write() {
             let pending = state.pending_project.as_ref() == Some(&canonical);
-            let cli = state.pending_project_dirs.iter().any(|dir| dir == &canonical);
+            let cli = state
+                .pending_project_dirs
+                .iter()
+                .any(|dir| dir == &canonical);
             let current = state.current_project.as_ref() == Some(&canonical);
             if !(pending || cli || current) {
                 return false;
@@ -211,13 +263,18 @@ impl ImageAccess {
             if pending {
                 state.pending_project = None;
             }
-            state.pending_project_dirs.retain(|directory| directory != &canonical);
+            state
+                .pending_project_dirs
+                .retain(|directory| directory != &canonical);
         }
         true
     }
 
     pub fn restore_ready(&self) -> bool {
-        self.state.read().map(|state| state.restore_ready).unwrap_or(false)
+        self.state
+            .read()
+            .map(|state| state.restore_ready)
+            .unwrap_or(false)
     }
 
     pub fn startup_mismatch(&self) -> bool {
@@ -252,10 +309,9 @@ impl ImageAccess {
         };
         let current_matches = state.current_project.as_ref() == Some(&canonical);
         let pending_matches = state.pending_project.as_ref() == Some(&canonical);
-        let pending_dir_matches = state
-            .pending_project_dirs
-            .iter()
-            .any(|directory| canonical_dir(directory).is_some_and(|directory| directory == canonical));
+        let pending_dir_matches = state.pending_project_dirs.iter().any(|directory| {
+            canonical_dir(directory).is_some_and(|directory| directory == canonical)
+        });
         if !current_matches && !pending_matches && !pending_dir_matches {
             return false;
         }
@@ -267,8 +323,9 @@ impl ImageAccess {
             state.pending_project = None;
         }
         if pending_dir_matches {
-            state.pending_project_dirs
-                .retain(|directory| canonical_dir(directory).map_or(true, |directory| directory != canonical));
+            state.pending_project_dirs.retain(|directory| {
+                canonical_dir(directory).map_or(true, |directory| directory != canonical)
+            });
         }
         true
     }
@@ -345,7 +402,10 @@ impl ImageAccess {
         if !canonical.is_file() {
             return Err(format!("selected image is not a file: {}", path.display()));
         }
-        let mut state = self.state.write().map_err(|_| "image access lock poisoned")?;
+        let mut state = self
+            .state
+            .write()
+            .map_err(|_| "image access lock poisoned")?;
         state.files.insert(canonical);
         Ok(())
     }
@@ -366,7 +426,10 @@ impl ImageAccess {
             .chain(state.project_roots.iter())
             .chain(state.config_roots.iter())
             .chain(state.data_roots.iter());
-        if roots.into_iter().any(|root| path_is_under(&canonical, root)) {
+        if roots
+            .into_iter()
+            .any(|root| path_is_under(&canonical, root))
+        {
             return Some(canonical);
         }
         None
@@ -486,10 +549,7 @@ pub async fn pick_image_path(app: AppHandle) -> Option<String> {
 /// The app creates attachment copies itself; this only accepts an image that
 /// lives under the app data root or an already authorized directory.
 #[tauri::command]
-pub fn image_access_allow_local_copy(
-    app: AppHandle,
-    path: String,
-) -> Result<(), String> {
+pub fn image_access_allow_local_copy(app: AppHandle, path: String) -> Result<(), String> {
     let canonical = std::fs::canonicalize(&path)
         .map_err(|error| format!("cannot resolve local image copy: {error}"))?;
     if !is_image_path(&canonical) {
@@ -515,10 +575,7 @@ pub async fn pick_markdown_file(app: AppHandle) -> Option<String> {
     let file = app
         .dialog()
         .file()
-        .add_filter(
-            "Markdown",
-            &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt"],
-        )
+        .add_filter("Markdown", &MARKDOWN_EXTENSIONS)
         .blocking_pick_file()?;
     let path = file.into_path().ok()?;
     app.state::<ImageAccess>()
@@ -547,7 +604,8 @@ pub async fn pick_project_folder(app: AppHandle) -> Option<String> {
 
     let folder = app.dialog().file().blocking_pick_folder()?;
     let path = folder.into_path().ok()?;
-    app.state::<ImageAccess>().activate_project(&path.to_string_lossy());
+    app.state::<ImageAccess>()
+        .activate_project(&path.to_string_lossy());
     remember_project(&path);
     Some(path.to_string_lossy().into_owned())
 }
@@ -560,24 +618,20 @@ pub async fn pick_image_folder(app: AppHandle) -> Option<String> {
 
     let folder = app.dialog().file().blocking_pick_folder()?;
     let path = folder.into_path().ok()?;
-    app.state::<ImageAccess>().remember_runtime_image_folder(&path);
+    app.state::<ImageAccess>()
+        .remember_runtime_image_folder(&path);
     remember_image_folder(&path);
     Some(path.to_string_lossy().into_owned())
 }
 
-/// Native Save As: the dialog selection authorizes its own directory.
-#[tauri::command]
-pub async fn pick_save_path(
-    app: AppHandle,
+pub(super) fn choose_document_path(
+    app: &AppHandle,
     default_path: Option<String>,
-) -> Option<String> {
+) -> Option<PathBuf> {
     use tauri_plugin_dialog::DialogExt;
 
     let mut builder = app.dialog().file();
-    builder = builder.add_filter(
-        "Markdown",
-        &["md", "markdown", "mdown", "mkd", "mkdn", "mdwn", "mdtxt", "mdtext", "text", "txt"],
-    );
+    builder = builder.add_filter("Markdown", &MARKDOWN_EXTENSIONS);
     if let Some(default_path) = default_path {
         let path = PathBuf::from(&default_path);
         if path.is_absolute() {
@@ -591,8 +645,13 @@ pub async fn pick_save_path(
             builder = builder.set_file_name(&default_path);
         }
     }
-    let file = builder.blocking_save_file()?;
-    let path = file.into_path().ok()?;
+    builder.blocking_save_file()?.into_path().ok()
+}
+
+/// Native Save As: the dialog selection authorizes its own directory.
+#[tauri::command]
+pub async fn pick_save_path(app: AppHandle, default_path: Option<String>) -> Option<String> {
+    let path = choose_document_path(&app, default_path)?;
     if let Some(parent) = path.parent() {
         app.state::<ImageAccess>().record_directory(parent);
         remember_save_dir(parent);
@@ -610,7 +669,10 @@ pub fn handle_image_request(
 ) {
     let encoded = request.uri().path().trim_start_matches('/');
     let Ok(decoded) = percent_encoding::percent_decode_str(encoded).decode_utf8() else {
-        responder.respond(error_response(StatusCode::BAD_REQUEST, "image path is not UTF-8"));
+        responder.respond(error_response(
+            StatusCode::BAD_REQUEST,
+            "image path is not UTF-8",
+        ));
         return;
     };
     // The protocol callback runs on the WebView thread, so it only decodes and
@@ -830,9 +892,10 @@ fn refuse_job(job: ImageJob, refusal: Refusal) {
 
 fn refusal_response(refusal: Refusal) -> Response<Vec<u8>> {
     match refusal {
-        Refusal::TimedOut => {
-            error_response(StatusCode::SERVICE_UNAVAILABLE, "image access restore timed out")
-        }
+        Refusal::TimedOut => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "image access restore timed out",
+        ),
         Refusal::Busy => error_response(StatusCode::SERVICE_UNAVAILABLE, "image queue is full"),
         Refusal::Stopped => error_response(StatusCode::SERVICE_UNAVAILABLE, "image worker stopped"),
         Refusal::Unauthorized => {
@@ -1009,7 +1072,9 @@ impl RestoreSignal {
 /// The shared signal for this process.
 fn restore_signal() -> Arc<RestoreSignal> {
     static SIGNAL: OnceLock<Arc<RestoreSignal>> = OnceLock::new();
-    SIGNAL.get_or_init(|| Arc::new(RestoreSignal::new())).clone()
+    SIGNAL
+        .get_or_init(|| Arc::new(RestoreSignal::new()))
+        .clone()
 }
 
 /// Close the shared signal again so a test can exercise the pre-restore window.
@@ -1184,7 +1249,10 @@ fn image_pipeline() -> &'static Pipeline<ImageJob> {
             RestoreGate::new(),
             PipelineHooks {
                 authorized: Arc::new(|job: &ImageJob| {
-                    job.app.state::<ImageAccess>().allowed_path(&job.path).is_some()
+                    job.app
+                        .state::<ImageAccess>()
+                        .allowed_path(&job.path)
+                        .is_some()
                 }),
                 refuse: Arc::new(refuse_job),
                 serve: Arc::new(serve_image_job),
@@ -1450,6 +1518,26 @@ mod native_store {
         });
     }
 
+    pub(super) fn document_moved(source: &Path, dest: Option<&Path>, transfer: bool) {
+        update(|state| {
+            let was_saved = state
+                .save_documents
+                .iter()
+                .any(|path| Path::new(path) == source);
+            state.documents.retain(|path| Path::new(path) != source);
+            state
+                .save_documents
+                .retain(|path| Path::new(path) != source);
+            if let Some(dest) = dest.filter(|_| transfer || was_saved) {
+                state.documents.retain(|path| Path::new(path) != dest);
+                state
+                    .documents
+                    .insert(0, dest.to_string_lossy().into_owned());
+                state.documents.truncate(64);
+            }
+        });
+    }
+
     pub fn remember_image_folder(path: &Path) {
         let next = path.to_string_lossy().into_owned();
         update(|state| state.image_folder = Some(next));
@@ -1507,13 +1595,14 @@ mod native_store {
         update(|state| state.project = None);
     }
 
-
     fn read_bounded_bytes(path: &Path, limit: u64) -> Option<Vec<u8>> {
         use std::io::Read;
 
         let file = std::fs::File::open(path).ok()?;
         let mut bytes = Vec::new();
-        file.take(limit.saturating_add(1)).read_to_end(&mut bytes).ok()?;
+        file.take(limit.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .ok()?;
         if bytes.len() as u64 > limit {
             return None;
         }
@@ -1724,7 +1813,9 @@ mod native_store {
                         .any(|tab| super::path_is_under(tab, directory))
                 });
                 let referenced = canonical.as_ref().is_some_and(|directory| {
-                    targets.iter().any(|target| super::path_is_under(target, directory))
+                    targets
+                        .iter()
+                        .any(|target| super::path_is_under(target, directory))
                 });
                 if used_by_tab || referenced {
                     access.record_directory(directory_path);
@@ -1784,14 +1875,12 @@ mod native_store {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
-
 }
 
 #[cfg(windows)]
 pub use native_store::{
     forget_project, init, remember_default_directory, remember_document, remember_file,
-    remember_image_folder, remember_project, remember_save_dir, remember_save_document,
-    restore,
+    remember_image_folder, remember_project, remember_save_dir, remember_save_document, restore,
 };
 
 #[cfg(not(windows))]
@@ -1858,7 +1947,10 @@ mod tests {
     fn startup_actions_keep_blank_distinct() {
         assert_eq!(super::normalize_startup_action("blank"), "blank");
         assert_eq!(super::normalize_startup_action("folder"), "folder");
-        assert_eq!(super::normalize_startup_action("openLastFolder"), "openLastFolder");
+        assert_eq!(
+            super::normalize_startup_action("openLastFolder"),
+            "openLastFolder"
+        );
         assert_eq!(super::normalize_startup_action("lastSession"), "restoreAll");
         assert_eq!(super::normalize_startup_action("unexpected"), "restoreAll");
     }
@@ -2019,8 +2111,7 @@ mod tests {
         let session = dir.join("session.json");
         fs::write(
             &session,
-            serde_json::json!({"version": 1, "tabs": [document.to_string_lossy()]})
-                .to_string(),
+            serde_json::json!({"version": 1, "tabs": [document.to_string_lossy()]}).to_string(),
         )
         .unwrap();
         super::remember_document(&document);
@@ -2029,12 +2120,22 @@ mod tests {
         super::restore(&blocked, "blank", None, None);
         assert!(!blocked.allows(&image));
         let access = ImageAccess::default();
-        super::restore(&access, "restoreAll", Some(dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &access,
+            "restoreAll",
+            Some(dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(access.restore_ready());
         assert!(access.activate_pending_project(&dir));
         assert!(access.allows(&image));
         let tabs = ImageAccess::default();
-        super::restore(&tabs, "restoreAll", Some(dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &tabs,
+            "restoreAll",
+            Some(dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(tabs.activate_pending_project(&dir));
         assert!(tabs.allows(&image));
 
@@ -2052,13 +2153,23 @@ mod tests {
         super::remember_project(&project_dir);
 
         let folder = ImageAccess::default();
-        super::restore(&folder, "folder", Some(default_dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &folder,
+            "folder",
+            Some(default_dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(folder.activate_pending_project(&default_dir));
         assert!(folder.allows(&default_image));
         assert!(!folder.allows(&project_image));
 
         let restored = ImageAccess::default();
-        super::restore(&restored, "restoreAll", Some(project_dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &restored,
+            "restoreAll",
+            Some(project_dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(restored.activate_pending_project(&project_dir));
         assert!(restored.allows(&project_image));
         assert!(!restored.allows(&default_image));
@@ -2067,7 +2178,12 @@ mod tests {
         // native default, so A may activate after the actual watch, but B must
         // not be authorized just because it is the stored project.
         let mismatched = ImageAccess::default();
-        super::restore(&mismatched, "restoreAll", Some(default_dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &mismatched,
+            "restoreAll",
+            Some(default_dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(!mismatched.allows(&project_image));
         assert!(mismatched.activate_pending_project(&default_dir));
         assert!(mismatched.allows(&default_image));
@@ -2075,11 +2191,21 @@ mod tests {
 
         super::forget_project();
         let after_close = ImageAccess::default();
-        super::restore(&after_close, "restoreAll", Some(project_dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &after_close,
+            "restoreAll",
+            Some(project_dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(!after_close.activate_pending_project(&project_dir));
         assert!(!after_close.allows(&project_image));
         let still_default = ImageAccess::default();
-        super::restore(&still_default, "folder", Some(default_dir.to_string_lossy().as_ref()), None);
+        super::restore(
+            &still_default,
+            "folder",
+            Some(default_dir.to_string_lossy().as_ref()),
+            None,
+        );
         assert!(still_default.activate_pending_project(&default_dir));
         assert!(still_default.allows(&default_image));
 
@@ -2091,7 +2217,12 @@ mod tests {
         super::remember_file(&saved_image);
         super::remember_image_folder(&default_dir);
         let blank = ImageAccess::default();
-        super::restore(&blank, "blank", None, Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(
+            &blank,
+            "blank",
+            None,
+            Some(default_dir.to_string_lossy().as_ref()),
+        );
         assert!(!blank.allows(&saved_image));
         assert!(blank.allows(&default_image));
         let mismatched_folder = ImageAccess::default();
@@ -2106,7 +2237,12 @@ mod tests {
 
         fs::write(dir.join("image-access-state.bin"), b"not a protected state").unwrap();
         let corrupt = ImageAccess::default();
-        super::restore(&corrupt, "folder", Some(default_dir.to_string_lossy().as_ref()), Some(default_dir.to_string_lossy().as_ref()));
+        super::restore(
+            &corrupt,
+            "folder",
+            Some(default_dir.to_string_lossy().as_ref()),
+            Some(default_dir.to_string_lossy().as_ref()),
+        );
         assert!(!corrupt.activate_pending_project(&default_dir));
         assert!(!corrupt.allows(&default_image));
         let _ = fs::remove_dir_all(dir);

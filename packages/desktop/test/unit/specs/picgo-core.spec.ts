@@ -12,11 +12,27 @@ import { describe, expect, it } from 'vitest'
 import {
   canProbePicgoCore,
   canTestPicgoCore,
+  createCoreRequests,
   isPicgoCoreProbeStatus,
   normalizeCorePath,
   picgoCoreUiStatus,
   restoreSelectedSession
 } from '@/prefComponents/image/components/uploader/picgoCore'
+
+describe('PicGo-Core request ownership', () => {
+  it('invalidates the old test and probe even when re-selecting the same path', () => {
+    const requests = createCoreRequests()
+    const testA = requests.start()
+    requests.invalidate()
+    const probeB = requests.start()
+    const testB = requests.start()
+    expect(testA()).toBe(false)
+    expect(probeB()).toBe(false)
+    expect(testB()).toBe(true)
+    requests.invalidate()
+    expect(testB()).toBe(false)
+  })
+})
 
 describe('normalizeCorePath', () => {
   it('trims strings and rejects non-strings', () => {

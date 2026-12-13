@@ -9,6 +9,8 @@ use serde_json::json;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_dialog::{DialogExt, FilePath};
 
+use crate::commands::project::MARKDOWN_EXTENSIONS;
+
 /// Desktop file dialogs always return a real filesystem path (the `Url` variant
 /// is Android `content://` only), so map it to a `PathBuf` and drop anything else.
 fn to_pathbuf(selected: Option<FilePath>) -> Option<PathBuf> {
@@ -17,10 +19,6 @@ fn to_pathbuf(selected: Option<FilePath>) -> Option<PathBuf> {
         _ => None,
     }
 }
-
-const MARKDOWN_EXTS: [&str; 11] = [
-    "md", "markdown", "mdown", "mkdn", "mkd", "mdwn", "mdtxt", "mdtext", "mdx", "text", "txt",
-];
 
 pub fn handle_menu_event<R: Runtime>(app: &AppHandle<R>, id: &str) {
     let Some((group, arg)) = split_id(id) else {
@@ -87,7 +85,7 @@ fn open_file<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     app.dialog()
         .file()
-        .add_filter("Markdown", &MARKDOWN_EXTS)
+        .add_filter("Markdown", &MARKDOWN_EXTENSIONS)
         .pick_file(move |selected| {
             let Some(path) = to_pathbuf(selected) else {
                 return;

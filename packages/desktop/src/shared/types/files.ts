@@ -92,6 +92,15 @@ export interface IFileState {
   // from content revision so a successful save may update both without making
   // its own close receipt stale.
   stateRevision?: number
+  // Output options are independent of the editor's content undo stack.
+  // Only kept while the tab differs from the last saved newline policy.
+  pendingNewlineOptions?: {
+    lineEnding: string
+    adjustLineEndingOnSave: boolean
+    trimTrailingNewline: number
+    trailingNewlines: string
+    contentSaved: boolean
+  }
   // Muya block tree; only populated for the actively edited tab.
   isMixedLineEndings?: boolean
 }

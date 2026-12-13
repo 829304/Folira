@@ -121,13 +121,6 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mt-atomic-{name}"));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
     /// Anything left beside the target — a temp file the writer failed to clean
     /// up would show up here.
     fn entries(dir: &Path) -> Vec<String> {
@@ -141,7 +134,8 @@ mod tests {
 
     #[test]
     fn writes_the_content() {
-        let dir = scratch("basic");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let file = dir.join("a.md");
 
         write_atomic(&file, b"# Hello\n").unwrap();
@@ -151,7 +145,8 @@ mod tests {
 
     #[test]
     fn replaces_an_existing_file_completely() {
-        let dir = scratch("replace");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let file = dir.join("a.md");
         fs::write(&file, b"a much longer previous version of the document").unwrap();
 
@@ -163,7 +158,8 @@ mod tests {
 
     #[test]
     fn leaves_no_temp_file_behind() {
-        let dir = scratch("clean");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let file = dir.join("a.md");
 
         write_atomic(&file, b"one").unwrap();
@@ -176,7 +172,8 @@ mod tests {
     fn creates_a_parent_directory_that_went_missing() {
         // #3509: the folder holding an open document is deleted or moved, and
         // the next save has nowhere to go.
-        let dir = scratch("mkdir");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let file = dir.join("gone").join("nested").join("a.md");
 
         write_atomic(&file, b"saved anyway\n").unwrap();
@@ -188,7 +185,8 @@ mod tests {
     fn two_writes_to_one_directory_do_not_collide() {
         // Temp names carry a counter as well as a timestamp, because saving two
         // tabs at once lands in the same millisecond.
-        let dir = scratch("collide");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         write_atomic(&dir.join("a.md"), b"a").unwrap();
         write_atomic(&dir.join("b.md"), b"b").unwrap();
 
@@ -201,7 +199,8 @@ mod tests {
     #[test]
     fn keeps_the_target_permissions() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = scratch("mode");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let file = dir.join("a.md");
         fs::write(&file, b"old").unwrap();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
@@ -221,7 +220,8 @@ mod tests {
         // A document reached through a link — a dotfile in a checked-out
         // config repository, say. Replacing the link with a regular file would
         // silently detach it from whatever it pointed at.
-        let dir = scratch("symlink");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let real = dir.join("real.md");
         let link = dir.join("link.md");
         fs::write(&real, b"old").unwrap();
@@ -241,7 +241,8 @@ mod tests {
 
     #[test]
     fn failed_rename_keeps_the_existing_directory_and_removes_the_staging_file() {
-        let dir = scratch("rename-failure");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let destination = dir.join("notes.md");
         fs::create_dir(&destination).unwrap();
         fs::write(destination.join("keep.txt"), b"original").unwrap();
@@ -256,7 +257,8 @@ mod tests {
     fn failed_save_to_a_locked_file_preserves_bytes_and_allows_a_retry() {
         use std::os::windows::fs::OpenOptionsExt;
 
-        let dir = scratch("locked-file");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let destination = dir.join("notes.md");
         fs::write(&destination, b"previous document").unwrap();
         let locked = OpenOptions::new()

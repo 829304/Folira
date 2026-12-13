@@ -8,6 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 
+use super::project::MARKDOWN_EXTENSIONS;
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BootPaths {
@@ -184,10 +186,6 @@ pub fn paths_from_args(
         .collect()
 }
 
-const MARKDOWN_EXTENSIONS: [&str; 11] = [
-    "markdown", "mdown", "mkdn", "md", "mkd", "mdwn", "mdtxt", "mdtext", "mdx", "text", "txt",
-];
-
 fn node_platform() -> String {
     match std::env::consts::OS {
         "macos" => "darwin",
@@ -306,19 +304,17 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
 
-    fn temp_path(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("folira-boot-{label}-{}", std::process::id()))
-    }
-
     struct Caller {
+        _temp: tempfile::TempDir,
         dir: PathBuf,
     }
 
     impl Caller {
         fn new(label: &str) -> Self {
-            let dir = temp_path(label);
+            let temp = crate::commands::test_dir();
+            let dir = temp.path().join(label);
             fs::create_dir_all(&dir).unwrap();
-            Caller { dir }
+            Caller { _temp: temp, dir }
         }
 
         fn file(&self, name: &str) -> PathBuf {
@@ -328,18 +324,11 @@ mod tests {
         }
     }
 
-    impl Drop for Caller {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.dir);
-        }
-    }
-
     #[test]
     fn ignores_empty_arguments_instead_of_turning_them_into_the_cwd() {
         let caller = Caller::new("empty");
         let file = caller.file("note.md");
-        let args = vec!["".to_string(), "  ".to_string(), "note.md".to_string()]
-            .into_iter();
+        let args = vec!["".to_string(), "  ".to_string(), "note.md".to_string()].into_iter();
         assert_eq!(
             paths_from_args(args, Some(&caller.dir)),
             vec![file.to_string_lossy().into_owned()]

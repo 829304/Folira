@@ -6,7 +6,9 @@ import { moveImageToFolder } from '@/util/fileSystem'
 // window.fileUtils). Stub them with the real node `path` and in-memory fakes so
 // the relative-path persistence logic can be exercised (real window.crypto is
 // used for the content hash).
-const copy = vi.fn((_src: string, _dest: string) => Promise.resolve())
+const copy = vi.fn((src: string, directory: string) =>
+  Promise.resolve(path.join(directory, `content-hash${path.extname(src)}`))
+)
 const writeFile = vi.fn(() => Promise.resolve())
 
 const win = window as unknown as {
@@ -21,7 +23,7 @@ beforeEach(() => {
   win.fileUtils = {
     ensureDir: vi.fn(() => Promise.resolve()),
     isImageFile: vi.fn(() => Promise.resolve(true)),
-    copy,
+    copyImageAttachment: copy,
     writeFile
   }
 })
@@ -45,7 +47,8 @@ describe('moveImageToFolder relative-directory persistence', () => {
     const result = await moveImageToFolder(docPath, source, assetsDir, true, docPath)
     // The image must be copied into the assets dir...
     expect(copy).toHaveBeenCalledTimes(1)
-    expect(copy.mock.calls[0][1].startsWith(assetsDir)).toBe(true)
+    expect(copy).toHaveBeenCalledWith(path.resolve(source), assetsDir)
+    expect(result).toBe(path.join('assets', 'content-hash.png'))
     // ...and the inserted reference must be the portable relative path.
     expect(path.isAbsolute(result)).toBe(false)
     expect(result.startsWith(`assets${path.sep}`)).toBe(true)
@@ -56,11 +59,9 @@ describe('moveImageToFolder relative-directory persistence', () => {
     const result = await moveImageToFolder(docPath, source, assetsDir, false, docPath)
     // copy still lands inside the assets dir...
     expect(copy).toHaveBeenCalledTimes(1)
-    expect(copy.mock.calls[0][1].startsWith(assetsDir)).toBe(true)
-    // ...and with isRelative=false the returned reference is the absolute
-    // hashed destination path (the second arg passed to copy).
+    expect(copy).toHaveBeenCalledWith(path.resolve(source), assetsDir)
     expect(path.isAbsolute(result)).toBe(true)
-    expect(result).toBe(copy.mock.calls[0][1])
+    expect(result).toBe(path.join(assetsDir, 'content-hash.png'))
     expect(result.startsWith(`${assetsDir}${path.sep}`)).toBe(true)
   })
 

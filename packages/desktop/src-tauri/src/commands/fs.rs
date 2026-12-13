@@ -214,18 +214,52 @@ pub fn copy_path(src: String, dest: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn move_path(src: String, dest: String) -> Result<(), String> {
-    if let Some(parent) = Path::new(&dest).parent() {
+pub fn move_path(
+    access: tauri::State<'_, super::image_access::ImageAccess>,
+    src: String,
+    dest: String,
+) -> Result<(), String> {
+    move_with_access(&access, &src, &dest, false)
+}
+
+/// Keep the chosen destination in native code until the move succeeds.
+#[tauri::command]
+pub async fn move_open_document(
+    app: tauri::AppHandle,
+    src: String,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    let Some(dest) = super::image_access::choose_document_path(&app, Some(src.clone())) else {
+        return Ok(None);
+    };
+    let dest = dest.to_string_lossy().into_owned();
+    if dest == src {
+        return Ok(None);
+    }
+    let access = app.state::<super::image_access::ImageAccess>();
+    move_with_access(&access, &src, &dest, true)?;
+    Ok(Some(dest))
+}
+
+fn move_with_access(
+    access: &super::image_access::ImageAccess,
+    src: &str,
+    dest: &str,
+    picked: bool,
+) -> Result<(), String> {
+    let source = super::image_access::ImageAccess::moving_document(Path::new(src));
+    if let Some(parent) = Path::new(dest).parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     // `rename` fails across filesystems; fall back to copy + remove.
-    match fs::rename(&src, &dest) {
-        Ok(()) => Ok(()),
-        Err(_) => {
-            fs::copy(&src, &dest).map_err(|e| e.to_string())?;
-            fs::remove_file(&src).map_err(|e| e.to_string())
-        }
+    if fs::rename(src, dest).is_err() {
+        fs::copy(src, dest).map_err(|e| e.to_string())?;
+        fs::remove_file(src).map_err(|e| e.to_string())?;
     }
+    if let Some(source) = source {
+        access.document_moved(&source, Path::new(dest), picked);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -335,18 +369,79 @@ impl FileWriteData {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::path::PathBuf;
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("folira-fs-{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        dir
+    #[test]
+    fn moving_a_session_only_file_drops_its_old_image_root() {
+        use crate::commands::image_access::ImageAccess;
+        let temp = crate::commands::test_dir();
+        let original = temp.path().join("one.md");
+        let image = temp.path().join("one.png");
+        let moved = temp.path().join("other/two.md");
+        fs::write(&original, "draft").unwrap();
+        fs::write(&image, [1]).unwrap();
+        let access = ImageAccess::default();
+        access.record_open_file(original.to_str().unwrap());
+        assert!(access.allowed_upload_path(&image).is_some());
+        move_with_access(
+            &access,
+            original.to_str().unwrap(),
+            moved.to_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        assert!(access.allowed_upload_path(&image).is_none());
+        assert!(!access.is_native_document(moved.to_str().unwrap()));
+    }
+
+    #[test]
+    fn native_markdown_rename_keeps_images_but_plain_moves_cannot_grant_new_roots() {
+        use crate::commands::image_access::{ImageAccess, TEST_STATE_LOCK};
+        let _guard = TEST_STATE_LOCK.lock().unwrap();
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
+        let access = ImageAccess::default();
+        let old = dir.join("docs/a.MDX");
+        let renamed = dir.join("docs/b.mdx");
+        let elsewhere = dir.join("other/b.mdx");
+        let image = dir.join("docs/p.png");
+        let other_image = dir.join("other/p.png");
+        fs::create_dir_all(dir.join("docs")).unwrap();
+        fs::create_dir_all(dir.join("other")).unwrap();
+        fs::write(&old, "![image](p.png)").unwrap();
+        fs::write(&image, [1]).unwrap();
+        fs::write(&other_image, [1]).unwrap();
+        access.authorize_document(old.to_str().unwrap());
+        assert!(access.allowed_upload_path(&image).is_some());
+        let move_doc = |src: &Path, dest: &Path, picked| {
+            move_with_access(
+                &access,
+                src.to_str().unwrap(),
+                dest.to_str().unwrap(),
+                picked,
+            )
+        };
+        assert!(move_doc(&old, &other_image.join("b.mdx"), true).is_err());
+        assert!(access.is_native_document(old.to_str().unwrap()));
+        assert!(access.allowed_upload_path(&other_image).is_none());
+        move_doc(&old, &renamed, false).unwrap();
+        access.record_open_files(&[renamed.to_string_lossy().into_owned()]);
+        assert!(access.is_native_document(renamed.to_str().unwrap()));
+        assert!(access.allowed_upload_path(&image).is_some());
+        fs::write(&old, "replacement").unwrap();
+        assert!(!access.is_native_document(old.to_str().unwrap()));
+        move_doc(&renamed, &elsewhere, false).unwrap();
+        access.record_open_files(&[elsewhere.to_string_lossy().into_owned()]);
+        assert!(access.allowed_upload_path(&other_image).is_none());
+        assert!(access.allowed_upload_path(&image).is_none());
+        move_doc(&elsewhere, &renamed, true).unwrap();
+        access.record_open_files(&[renamed.to_string_lossy().into_owned()]);
+        assert!(access.allowed_upload_path(&image).is_some());
     }
 
     #[test]
     fn merge_keeps_the_keys_of_a_bom_prefixed_file() {
-        let dir = temp_dir("merge-bom");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         // Windows editors write the byte-order mark more often than not, and a
         // BOM makes the whole file unparseable as JSON.
@@ -367,12 +462,12 @@ mod tests {
         assert_eq!(merged["theme"], "graphite");
         assert_eq!(merged["fontSize"], 15);
         assert_eq!(merged["sideBarVisibility"], true);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn merge_creates_the_file_and_rejects_a_patch_that_is_not_an_object() {
-        let dir = temp_dir("merge-create");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
 
         merge_json_file(
@@ -385,12 +480,12 @@ mod tests {
         assert_eq!(created, json!({ "autoSave": true }));
 
         assert!(merge_json_file(path.to_string_lossy().into_owned(), json!([1, 2])).is_err());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn prunes_only_the_keys_it_is_given() {
-        let dir = temp_dir("prune");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         fs::write(
             &path,
@@ -408,12 +503,12 @@ mod tests {
         let stored: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(stored, json!({ "theme": "nord" }));
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn leaves_the_file_alone_when_nothing_matches() {
-        let dir = temp_dir("prune-noop");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         let original = "{\n  \"theme\": \"nord\"\n}\n";
         fs::write(&path, original).unwrap();
@@ -433,12 +528,12 @@ mod tests {
             vec!["uiTheme".to_owned()]
         )
         .unwrap());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn keeps_an_unreadable_file_and_reports_the_failure() {
-        let dir = temp_dir("prune-broken");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         let original = b"{ \"theme\": \"nord\"";
         fs::write(&path, original).unwrap();
@@ -472,12 +567,12 @@ mod tests {
         )
         .is_err());
         assert!(inside.is_dir());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn raw_reads_preserve_bom_and_non_utf8_bytes() {
-        let dir = temp_dir("raw-read");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("binary.dat");
         let bytes = vec![0xef, 0xbb, 0xbf, 0xff, 0, 0x80];
         fs::write(&path, &bytes).unwrap();
@@ -485,12 +580,12 @@ mod tests {
             FileData::Binary(actual) => assert_eq!(actual, bytes),
             _ => panic!("raw read returned text"),
         }
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn both_utf8_aliases_strip_only_the_leading_bom_and_preserve_unicode() {
-        let dir = temp_dir("text-read");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("中文.md");
         fs::write(&path, "\u{feff}中文😀\u{feff}\r\n").unwrap();
         for encoding in ["utf8", "utf-8"] {
@@ -499,30 +594,30 @@ mod tests {
                 _ => panic!("text read returned bytes"),
             }
         }
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn invalid_utf8_is_reported_instead_of_silently_replacing_characters() {
-        let dir = temp_dir("invalid-text");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("invalid.md");
         fs::write(&path, [0xff, 0xfe, 0x80]).unwrap();
         assert!(read_file(path.to_string_lossy().into_owned(), Some("utf8".into())).is_err());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn reading_a_missing_file_is_an_error_for_text_and_binary_modes() {
-        let dir = temp_dir("missing-read");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("missing.md").to_string_lossy().into_owned();
         assert!(read_file(path.clone(), Some("utf8".into())).is_err());
         assert!(read_file(path, None).is_err());
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn file_commands_create_missing_parents_and_replace_without_leaving_old_bytes() {
-        let dir = temp_dir("nested-write");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("nested").join("中文.md");
         let name = path.to_string_lossy().into_owned();
         output_file(
@@ -533,12 +628,12 @@ mod tests {
         write_file(name, FileWriteData::Binary(vec![0, 255, 128])).unwrap();
         assert_eq!(fs::read(&path).unwrap(), vec![0, 255, 128]);
         assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn invalid_json_patches_leave_the_existing_file_byte_for_byte_unchanged() {
-        let dir = temp_dir("invalid-patch");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         let original = b"{\n  \"fontSize\": 20\n}\n";
         fs::write(&path, original).unwrap();
@@ -546,12 +641,12 @@ mod tests {
             assert!(merge_json_file(path.to_string_lossy().into_owned(), patch).is_err());
             assert_eq!(fs::read(&path).unwrap(), original);
         }
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn json_merge_overrides_only_named_keys_including_explicit_null() {
-        let dir = temp_dir("merge-values");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         let path = dir.join("preferences.json");
         fs::write(&path, br#"{"theme":"light","fontSize":16,"keep":{"x":1}}"#).unwrap();
         merge_json_file(
@@ -561,12 +656,12 @@ mod tests {
         .unwrap();
         let actual: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(actual, json!({"theme":null,"fontSize":24,"keep":{"x":1}}));
-        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
     fn directory_listing_distinguishes_folders_images_and_regular_documents() {
-        let dir = temp_dir("entry-kinds");
+        let temp = crate::commands::test_dir();
+        let dir = temp.path();
         fs::create_dir(dir.join("folder.png")).unwrap();
         fs::write(dir.join("IMAGE.PNG"), b"image").unwrap();
         fs::write(dir.join("note.md"), b"text").unwrap();
@@ -584,6 +679,5 @@ mod tests {
                 ("note.md", "")
             ]
         );
-        let _ = fs::remove_dir_all(dir);
     }
 }

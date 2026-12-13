@@ -143,6 +143,23 @@ describe('image upload target', () => {
         expect(muya.getMarkdown()).not.toContain('loading-');
     });
 
+    it('keeps a manual source edit when both the local preview and final result arrive late', async () => {
+        const upload = deferred<string>();
+        const muya = bootMuya('start\n', { imageAction: () => upload.promise });
+        placeCaretAtEnd(muya);
+        const done = muya.pasteImage('/tmp/original.png');
+        const [target] = await waitForLoadingTargets(muya, 1);
+        muya.setContent(`![${target}](manual.png "new title")\n`);
+        await waitForLoadingTargets(muya, 1);
+        const acceptSource = (src: string) => src === '/tmp/original.png';
+        expect(muya.replaceImageByTarget(target, { src: 'assets/local.png', alt: target, acceptSource })).toBe(false);
+        expect(muya.replaceImageByTarget(target, { src: 'https://cdn/old.png', alt: 'original', acceptSource })).toBe(true);
+        upload.resolve('https://cdn/old.png');
+        await done;
+        muya.flush();
+        expect(muya.getMarkdown()).toContain('![original](manual.png "new title")');
+    });
+
     it('preserves a title edited while the upload is pending', async () => {
         const muya = bootMuya('![loading-mu-title](/tmp/pending.png "Draft (v2)")\n');
         await waitForLoadingTargets(muya, 1);

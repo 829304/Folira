@@ -743,6 +743,8 @@ const buildGlobals = (boot: BootInfo, ipc: ReturnType<typeof buildIpcWrapper>) =
     hasMarkdownExtension,
     isSamePathSync,
     isImageFile: (p: string) => routedInvoke('mt::paths::is-image', [p]),
+    copyImageAttachment: (src: string, directory: string) =>
+      invoke<string>('copy_image_attachment', { src, directory }),
     MARKDOWN_INCLUSIONS: boot.MARKDOWN_INCLUSIONS || []
   }
 

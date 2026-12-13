@@ -787,7 +787,8 @@ export class Muya {
             alt = '',
             title = '',
             preserveTitle = false,
-        }: { src: string; alt?: string; title?: string; preserveTitle?: boolean },
+            acceptSource,
+        }: { src: string; alt?: string; title?: string; preserveTitle?: boolean; acceptSource?: (src: string) => boolean },
     ): boolean {
         if (!targetId || !this.canMutate || !this.domNode.isConnected)
             return false;
@@ -804,6 +805,16 @@ export class Muya {
             return false;
 
         const imageInfo = getImageInfo(imageWrapper);
+        const attrs = imageInfo.token.attrs;
+        // The user can edit just the URL in source mode and leave the marker.
+        // Skip a stale preview. Finalization must still consume the marker so
+        // the pending imageAction cannot replace the user's destination again.
+        if (acceptSource && !acceptSource(attrs.src ?? '')) {
+            if (alt === targetId)
+                return false;
+            block.replaceImage(imageInfo, { alt, src: attrs.src ?? '', title: attrs.title ?? '' });
+            return true;
+        }
         const nextTitle = preserveTitle ? imageInfo.token.attrs.title ?? '' : title;
         block.replaceImage(imageInfo, { alt, src, title: nextTitle });
 

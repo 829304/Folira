@@ -364,7 +364,34 @@ struct ReadyCore {
 /// The verified Core file, remembered for the next upload.
 #[derive(Default)]
 struct ReadyCores {
-    record: Mutex<Option<ReadyCore>>,
+    state: Mutex<ProbeState>,
+}
+
+#[derive(Default)]
+struct ProbeState {
+    generation: u64,
+    record: Option<ReadyCore>,
+}
+
+/// A probe may outlive the preferences panel that started it. A later pick or
+/// probe supersedes both its success and its failure, even for the same file.
+#[derive(Clone, Copy)]
+struct ProbeTicket<'a> {
+    owner: &'a ReadyCores,
+    generation: u64,
+}
+
+impl ProbeTicket<'_> {
+    fn publish(self, record: Option<ReadyCore>) -> bool {
+        let Ok(mut state) = self.owner.state.lock() else {
+            return false;
+        };
+        if state.generation != self.generation {
+            return false;
+        }
+        state.record = record;
+        true
+    }
 }
 
 /// A ready record matched against the renderer's path.
@@ -378,27 +405,29 @@ struct ReadySnapshot {
 }
 
 impl ReadyCores {
-    fn remember(&self, path: &Path, fingerprint: u64, version: &str) {
-        if let Ok(mut slot) = self.record.lock() {
-            *slot = Some(ReadyCore {
-                path: path.to_path_buf(),
-                fingerprint,
-                version: version.to_string(),
-            });
+    fn begin_probe(&self) -> ProbeTicket<'_> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        ProbeTicket {
+            owner: self,
+            generation: state.generation,
         }
     }
 
     fn clear(&self) {
-        if let Ok(mut slot) = self.record.lock() {
-            *slot = None;
+        if let Ok(mut state) = self.state.lock() {
+            state.generation = state.generation.wrapping_add(1);
+            state.record = None;
         }
     }
 
     /// The fingerprint and version recorded by the probe for this canonical
     /// path. Registry lookup only — the caller decides whether to re-read.
     fn record_for(&self, path: &Path) -> Option<(u64, String)> {
-        self.record.lock().ok().and_then(|slot| {
-            slot.as_ref()
+        self.state.lock().ok().and_then(|state| {
+            state
+                .record
+                .as_ref()
                 .filter(|record| record.path == path)
                 .map(|record| (record.fingerprint, record.version.clone()))
         })
@@ -420,8 +449,10 @@ impl ReadyCores {
                 format!("the PicGo-Core path cannot be opened: {error}"),
             )
         })?;
-        let Some((ready_path, fingerprint)) = self.record.lock().ok().and_then(|slot| {
-            slot.as_ref()
+        let Some((ready_path, fingerprint)) = self.state.lock().ok().and_then(|state| {
+            state
+                .record
+                .as_ref()
                 .map(|record| (record.path.clone(), record.fingerprint))
         }) else {
             return Err(PicgoUploadError::new(
@@ -533,19 +564,19 @@ pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<String> {
 #[tauri::command]
 pub async fn picgo_core_probe(path: String) -> PicgoCoreProbe {
     let selected = selected_cores();
-    let ready = ready_cores();
-    tauri::async_runtime::spawn_blocking(move || {
-        probe_core_with_timeout(&path, selected, ready, PROBE_TIMEOUT)
-    })
-    .await
-    .unwrap_or_else(|_| {
-        probe_failure(
-            ready,
-            PicgoCoreProbeStatus::PathInvalid,
-            None,
-            "the PicGo-Core probe stopped unexpectedly",
-        )
-    })
+    // Claim the ticket before scheduling work: an older slow worker must never
+    // become the newest probe just because the pool started it later.
+    let ready = ready_cores().begin_probe();
+    tauri::async_runtime::spawn_blocking(move || run_probe(&path, selected, ready, PROBE_TIMEOUT))
+        .await
+        .unwrap_or_else(|_| {
+            probe_failure(
+                ready,
+                PicgoCoreProbeStatus::PathInvalid,
+                None,
+                "the PicGo-Core probe stopped unexpectedly",
+            )
+        })
 }
 
 /// Upload one image through PicGo-Core.
@@ -817,10 +848,20 @@ fn classify_core_error(message: &str) -> &'static str {
 /// The status order matters: a path that does not exist/execute is reported
 /// before version checks, and the identity check (`upload --help`) runs only
 /// once the version says this could be 3.x.
+#[cfg(test)]
 fn probe_core_with_timeout(
     raw: &str,
     selected: &SelectedCores,
     ready: &ReadyCores,
+    timeout: Duration,
+) -> PicgoCoreProbe {
+    run_probe(raw, selected, ready.begin_probe(), timeout)
+}
+
+fn run_probe(
+    raw: &str,
+    selected: &SelectedCores,
+    ready: ProbeTicket<'_>,
     timeout: Duration,
 ) -> PicgoCoreProbe {
     // The probe executes its argument. Only a file the user picked in the OS
@@ -992,7 +1033,17 @@ fn probe_core_with_timeout(
     // be upgraded or removed while it sits in the settings; uploads reacquire
     // the lock themselves and hold it only for their process.
     drop(launcher_lock);
-    ready.remember(&canonical, fingerprint, &display);
+    if !ready.publish(Some(ReadyCore {
+        path: canonical,
+        fingerprint,
+        version: display.clone(),
+    })) {
+        return PicgoCoreProbe {
+            status: PicgoCoreProbeStatus::PathInvalid,
+            version: None,
+            detail: Some("this PicGo-Core probe was superseded".into()),
+        };
+    }
     PicgoCoreProbe {
         status: PicgoCoreProbeStatus::Ready,
         version: Some(display),
@@ -1014,14 +1065,14 @@ fn launcher_changed(path: &Path, expected: u64) -> Option<String> {
 }
 
 fn probe_failure(
-    ready: &ReadyCores,
+    ready: ProbeTicket<'_>,
     status: PicgoCoreProbeStatus,
     version: Option<String>,
     detail: impl Into<String>,
 ) -> PicgoCoreProbe {
     // A failed probe invalidates the previously verified path: the settings
     // panel no longer shows a ready state, so uploads must stop being allowed.
-    ready.clear();
+    ready.publish(None);
     PicgoCoreProbe {
         status,
         version,
@@ -1029,7 +1080,7 @@ fn probe_failure(
     }
 }
 
-fn probe_launch_failure(ready: &ReadyCores, error: CoreLaunchError) -> PicgoCoreProbe {
+fn probe_launch_failure(ready: ProbeTicket<'_>, error: CoreLaunchError) -> PicgoCoreProbe {
     let status = match &error {
         CoreLaunchError::Missing(_) => PicgoCoreProbeStatus::RuntimeMissing,
         _ => PicgoCoreProbeStatus::PathInvalid,
@@ -1623,19 +1674,21 @@ fn find_version(text: &str) -> Option<((u64, u64, u64), String)> {
 }
 
 /// The last JSON array in a transcript, ignoring INFO/progress lines around it.
-fn last_json_array(text: &str) -> Option<Value> {
-    let starts: Vec<usize> = text.match_indices('[').map(|(index, _)| index).collect();
-    for start in starts.into_iter().rev() {
-        let Some(close) = text[start..].rfind(']') else {
-            continue;
-        };
-        if let Ok(Value::Array(items)) =
-            serde_json::from_str::<Value>(&text[start..start + close + 1])
-        {
-            return Some(Value::Array(items));
+fn last_json_array(mut text: &str) -> Option<Value> {
+    let mut last = None;
+    while let Some(start) = text.find('[') {
+        text = &text[start..];
+        // Decode exactly one value. The next line can be another array or a
+        // bracketed log level; nested arrays belong to this value.
+        let mut stream = serde_json::Deserializer::from_str(text).into_iter::<Value>();
+        if let Some(Ok(value @ Value::Array(_))) = stream.next() {
+            last = Some(value);
+            text = &text[stream.byte_offset()..];
+        } else {
+            text = &text[1..];
         }
     }
-    None
+    last
 }
 
 /// PicGo's logger writes every level to stdout with a bracketed prefix.
@@ -2219,6 +2272,30 @@ mod tests {
     }
 
     #[test]
+    fn late_probe_cannot_restore_or_clear_a_newer_selection() {
+        let dir = scratch("probe-generation");
+        let first = fixture(&dir, "first", "", "");
+        let second = fixture(&dir, "second", "", "");
+        let selected = selected_for(&first);
+        let ready = ReadyCores::default();
+        let stale = ready.begin_probe();
+        let record = |path: &Path| ReadyCore {
+            path: std::fs::canonicalize(path).unwrap(),
+            fingerprint: 123,
+            version: "3.1.0".into(),
+        };
+        accept_picked_path(&selected, &ready, &second).unwrap();
+        assert!(!stale.publish(Some(record(&first))));
+        let previous = ready.begin_probe();
+        let latest = ready.begin_probe();
+        assert!(latest.publish(Some(record(&second))));
+        assert!(!previous.publish(None));
+        assert!(!stale.publish(Some(record(&first))));
+        assert!(ready.require(&fixture_path(&second)).is_ok());
+        assert!(ready.require(&fixture_path(&first)).is_err());
+    }
+
+    #[test]
     fn a_failed_probe_clears_the_previous_ready_path() {
         let dir = scratch("gate-clear");
         let good = ready_script("3.2.0");
@@ -2533,6 +2610,22 @@ mod tests {
         assert_eq!(
             classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
             "https://cdn.example.com/a.png"
+        );
+    }
+
+    #[test]
+    fn trailing_log_and_nested_arrays_do_not_hide_the_upload_result() {
+        let run = core_run(
+            true,
+            Some(0),
+            r#"[PicGo INFO]: starting
+[{"imgUrl":"https://cdn.example.com/ok.png","labels":["[done]"]}]
+[PicGo INFO]: done"#,
+            "",
+        );
+        assert_eq!(
+            classify_upload(run, UPLOAD_TIMEOUT).unwrap(),
+            "https://cdn.example.com/ok.png"
         );
     }
 
