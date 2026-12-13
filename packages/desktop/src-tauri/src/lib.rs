@@ -223,6 +223,9 @@ pub fn run() {
             // A quit the user cancelled must not linger: the next plain close
             // of the editor would take the settings window down with it.
             window::cancel_quit,
+            commands::drafts::draft_write,
+            commands::drafts::draft_remove,
+            commands::drafts::draft_list,
             // fs::* — mirror of the mt::fs:: channels
             commands::fs::is_file,
             commands::fs::is_directory,

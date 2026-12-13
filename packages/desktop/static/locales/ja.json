@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "一部のローカル下書きを削除できませんでした。次回起動時に再び表示される可能性があります。それでも終了しますか？",
+    "open": "下書きを復元",
+    "description": "選択した下書きを未保存のコピーとして開きます。元のファイルは変更されません。",
+    "untitled": "無題の文書",
+    "emptyPreview": "空の下書き",
+    "empty": "復元できる下書きはありません。",
+    "later": "後で",
+    "recover": "選択した項目を復元（{count}）",
+    "discard": "選択した項目を破棄",
+    "confirm": "選択した下書き {count} 件を完全に削除しますか？この操作は取り消せません。",
+    "confirmDiscard": "完全に削除",
+    "recoveredName": "{name}（復元済み）",
+    "writeFailed": "下書きを一時保存できませんでした。今すぐ文書を保存してください。",
+    "readFailed": "ローカルの下書きを読み込めませんでした。",
+    "unreadable": "下書き {count} 件を読み込めませんでした。",
+    "discardFailed": "下書きを破棄できませんでした。もう一度お試しください。"
+  },
   "menu": {
     "counter": {
       "words": "単語数",

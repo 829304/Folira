@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "Bazı yerel taslaklar silinemedi. Bir sonraki açılışta tekrar görünebilirler. Yine de çıkılsın mı?",
+    "open": "Taslakları kurtar",
+    "description": "Seçilen taslaklar kaydedilmemiş kopyalar olarak açılır. Özgün dosyalar değişmez.",
+    "untitled": "Adsız belge",
+    "emptyPreview": "Boş taslak",
+    "empty": "Kurtarılacak taslak yok.",
+    "later": "Daha sonra",
+    "recover": "Seçilenleri kurtar ({count})",
+    "discard": "Seçilenleri sil",
+    "confirm": "Seçilen taslaklar ({count}) kalıcı olarak silinsin mi? Bu işlem geri alınamaz.",
+    "confirmDiscard": "Kalıcı olarak sil",
+    "recoveredName": "{name} (kurtarıldı)",
+    "writeFailed": "Taslak kaydedilemedi. Belgenizi şimdi kaydedin.",
+    "readFailed": "Yerel taslaklar okunamadı.",
+    "unreadable": "Okunamayan taslak sayısı: {count}.",
+    "discardFailed": "Taslaklar silinemedi. Lütfen tekrar deneyin."
+  },
   "menu": {
     "counter": {
       "words": "Sözcükler",

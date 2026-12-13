@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "Não foi possível excluir alguns rascunhos locais. Eles poderão reaparecer na próxima inicialização. Sair mesmo assim?",
+    "open": "Recuperar rascunhos",
+    "description": "Os rascunhos selecionados serão abertos como cópias não salvas. Os arquivos originais permanecerão intactos.",
+    "untitled": "Documento sem título",
+    "emptyPreview": "Rascunho vazio",
+    "empty": "Não há rascunhos para recuperar.",
+    "later": "Mais tarde",
+    "recover": "Recuperar seleção ({count})",
+    "discard": "Descartar seleção",
+    "confirm": "Descartar permanentemente os rascunhos selecionados ({count})? Esta ação não pode ser desfeita.",
+    "confirmDiscard": "Descartar definitivamente",
+    "recoveredName": "{name} (recuperado)",
+    "writeFailed": "Não foi possível salvar o rascunho. Salve o documento agora.",
+    "readFailed": "Não foi possível ler os rascunhos locais.",
+    "unreadable": "Rascunhos que não puderam ser lidos: {count}.",
+    "discardFailed": "Não foi possível descartar os rascunhos. Tente novamente."
+  },
   "menu": {
     "counter": {
       "words": "Palavras",

@@ -2,6 +2,7 @@ pub mod atomic_write;
 pub mod attachment;
 pub mod boot;
 pub mod cmd;
+pub mod drafts;
 pub mod fs;
 pub mod glob;
 pub mod image_access;

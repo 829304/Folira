@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "Certains brouillons locaux n’ont pas pu être supprimés et pourraient réapparaître au prochain démarrage. Quitter quand même ?",
+    "open": "Récupérer les brouillons",
+    "description": "Les brouillons sélectionnés s’ouvriront comme copies non enregistrées. Les fichiers d’origine resteront intacts.",
+    "untitled": "Document sans titre",
+    "emptyPreview": "Brouillon vide",
+    "empty": "Aucun brouillon à récupérer.",
+    "later": "Plus tard",
+    "recover": "Récupérer la sélection ({count})",
+    "discard": "Supprimer la sélection",
+    "confirm": "Supprimer définitivement les brouillons sélectionnés ({count}) ? Cette action est irréversible.",
+    "confirmDiscard": "Supprimer définitivement",
+    "recoveredName": "{name} (récupéré)",
+    "writeFailed": "Impossible de sauvegarder le brouillon. Enregistrez le document maintenant.",
+    "readFailed": "Impossible de lire les brouillons locaux.",
+    "unreadable": "Brouillons illisibles : {count}.",
+    "discardFailed": "Impossible de supprimer les brouillons. Veuillez réessayer."
+  },
   "menu": {
     "counter": {
       "words": "Mots",

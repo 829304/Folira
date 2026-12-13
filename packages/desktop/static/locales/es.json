@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "No se pudieron eliminar algunos borradores locales. Podrían volver a aparecer al iniciar la aplicación. ¿Salir de todos modos?",
+    "open": "Recuperar borradores",
+    "description": "Los borradores seleccionados se abrirán como copias sin guardar. Los archivos originales no se modificarán.",
+    "untitled": "Documento sin título",
+    "emptyPreview": "Borrador vacío",
+    "empty": "No hay borradores para recuperar.",
+    "later": "Más tarde",
+    "recover": "Recuperar selección ({count})",
+    "discard": "Descartar selección",
+    "confirm": "¿Descartar de forma permanente los borradores seleccionados ({count})? Esta acción no se puede deshacer.",
+    "confirmDiscard": "Descartar definitivamente",
+    "recoveredName": "{name} (recuperado)",
+    "writeFailed": "No se pudo guardar el borrador. Guarda el documento ahora.",
+    "readFailed": "No se pudieron leer los borradores locales.",
+    "unreadable": "Borradores que no se pudieron leer: {count}.",
+    "discardFailed": "No se pudieron descartar los borradores. Inténtalo de nuevo."
+  },
   "menu": {
     "counter": {
       "words": "Palabras",

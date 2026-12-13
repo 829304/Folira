@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "Einige lokale Entwürfe konnten nicht gelöscht werden und können beim nächsten Start wieder erscheinen. Trotzdem beenden?",
+    "open": "Entwürfe wiederherstellen",
+    "description": "Die ausgewählten Entwürfe werden als ungespeicherte Kopien geöffnet. Die Originaldateien bleiben unverändert.",
+    "untitled": "Unbenanntes Dokument",
+    "emptyPreview": "Leerer Entwurf",
+    "empty": "Keine Entwürfe zum Wiederherstellen.",
+    "later": "Später",
+    "recover": "Auswahl wiederherstellen ({count})",
+    "discard": "Auswahl verwerfen",
+    "confirm": "Ausgewählte Entwürfe ({count}) endgültig verwerfen? Dies kann nicht rückgängig gemacht werden.",
+    "confirmDiscard": "Endgültig verwerfen",
+    "recoveredName": "{name} (wiederhergestellt)",
+    "writeFailed": "Der Entwurf konnte nicht gesichert werden. Speichern Sie jetzt das Dokument.",
+    "readFailed": "Lokale Entwürfe konnten nicht gelesen werden.",
+    "unreadable": "Nicht lesbare Entwürfe: {count}.",
+    "discardFailed": "Entwürfe konnten nicht verworfen werden. Versuchen Sie es erneut."
+  },
   "menu": {
     "counter": {
       "words": "Wörter",

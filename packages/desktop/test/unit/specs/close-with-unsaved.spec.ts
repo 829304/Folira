@@ -230,6 +230,32 @@ describe('closing the window with unsaved changes', () => {
     expect(destroyWindow).toHaveBeenCalled()
   })
 
+  it('waits for confirmed draft cleanup and resumes if that cleanup fails', async() => {
+    const bridge = await load()
+    answerWith(bridge.bus, bridge.UNSAVED_FILES_ASK_EVENT, 'dontSave')
+    const files = [unsaved('a', '/docs/a.md')]
+    const resume = vi.fn()
+    bridge.setAfterCloseFailure(resume)
+    const cleanup = vi.fn().mockRejectedValueOnce(new Error('draft cleanup failed'))
+    bridge.setBeforeDraftClose(cleanup)
+    await expect(bridge.closeWindowConfirm(files, vi.fn())).rejects.toThrow('draft cleanup failed')
+    expect(cleanup).toHaveBeenCalledWith(files)
+    expect(destroyWindow).not.toHaveBeenCalled()
+    expect(resume).toHaveBeenCalledOnce()
+    await bridge.closeWindowConfirm(files, vi.fn())
+    expect(destroyWindow).toHaveBeenCalledOnce()
+  })
+
+  it('does not remove drafts when the close prompt is cancelled', async() => {
+    const bridge = await load()
+    answerWith(bridge.bus, bridge.UNSAVED_FILES_ASK_EVENT, 'cancel')
+    const cleanup = vi.fn()
+    bridge.setBeforeDraftClose(cleanup)
+    await bridge.closeWindowConfirm([unsaved('a')], vi.fn())
+    expect(cleanup).not.toHaveBeenCalled()
+    expect(destroyWindow).not.toHaveBeenCalled()
+  })
+
   it('closes without writing when the user discards', async() => {
     const { closeWindowConfirm, UNSAVED_FILES_ASK_EVENT, setBeforeDestroy, bus } = await load()
     answerWith(bus, UNSAVED_FILES_ASK_EVENT, 'dontSave')

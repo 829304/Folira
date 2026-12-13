@@ -39,13 +39,21 @@
         <import-modal />
         <unsaved-files-dialog />
         <encoding-conversion-dialog />
+        <draft-recovery
+          v-if="showDrafts && pending.length"
+          :drafts="pending"
+          :busy="draftBusy"
+          @recover="handleDrafts('recover', $event)"
+          @discard="handleDrafts('discard', $event)"
+          @later="showDrafts = false"
+        />
       </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, watch, nextTick, onMounted, ref } from 'vue'
+import { computed, watch, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useMainStore } from '@/store'
 import { storeToRefs } from 'pinia'
 import { addCommonStyle, addCustomStyle, type CommonStyleOptions } from '@/util/theme'
@@ -61,9 +69,13 @@ import Rename from '@/components/rename/index.vue'
 import ImportModal from '@/components/import/index.vue'
 import UnsavedFilesDialog from '@/components/unsavedFilesDialog/index.vue'
 import EncodingConversionDialog from '@/components/encodingConversionDialog/index.vue'
+import DraftRecovery from '@/components/draftRecovery/index.vue'
+import { createDraftController } from '@/services/drafts'
+import notice from '@/services/notification'
+import { t } from '@/i18n'
 import bus from '@/bus'
 import { isTauri } from '@/tauri-bridge'
-import { setAfterCloseFailure, setBeforeCloseFlush, setBeforeDestroy } from '@/tauri-bridge/window'
+import { setAfterCloseFailure, setBeforeCloseFlush, setBeforeDestroy, setBeforeDraftClose } from '@/tauri-bridge/window'
 import { flushFinalSessionSnapshot } from '@/store/bufferedState'
 import { recoverAfterFailedClose, startStartupSession } from '@/store/startupSession'
 import { markStartup } from '@/util/startupTrace'
@@ -90,6 +102,37 @@ const listenForMainStore = useListenForMainStore()
 const autoUpdateStore = useAutoUpdatesStore()
 const commandCenterStore = useCommandCenterStore()
 const notificationStore = useNotificationStore()
+
+const drafts = createDraftController(editorStore)
+const { pending } = drafts
+const showDrafts = ref(false)
+const draftBusy = ref(false)
+
+const handleDrafts = async (action: 'recover' | 'discard', ids: string[]) => {
+  if (draftBusy.value) return
+  draftBusy.value = true
+  try {
+    await drafts[action](ids)
+    if (action === 'recover' || !pending.value.length) showDrafts.value = false
+  } finally {
+    draftBusy.value = false
+  }
+}
+
+const openDrafts = async () => {
+  if (!await drafts.load()) return
+  if (pending.value.length) showDrafts.value = true
+  else notice.notify({ title: t('draftRecovery.open'), message: t('draftRecovery.empty'), type: 'info' })
+}
+
+const flushDrafts = () => drafts.flush().catch(err => console.error('[drafts] flush failed:', err))
+
+onUnmounted(() => {
+  bus.off('open-draft-recovery', openDrafts)
+  window.removeEventListener('blur', flushDrafts)
+  setBeforeDraftClose(null)
+  drafts.stop()
+})
 
 const timer = ref<ReturnType<typeof setTimeout> | null>(null)
 
@@ -291,8 +334,46 @@ onMounted(async () => {
   })
   setBeforeCloseFlush(flushFinalSessionSnapshot)
   setBeforeDestroy(() => editorStore.tabs.every((tab) => tab.isSaved))
-  setAfterCloseFailure(recoverAfterFailedClose)
-  startStartupSession().catch((err) => console.error('[session] startup failed:', err))
+  setBeforeDraftClose(async (discarded) => {
+    const valid = () => {
+      editorStore.flushActiveEditor()
+      return editorStore.tabs.every(tab => tab.isSaved || discarded.some(file =>
+        file.id === tab.id && file.markdown === tab.markdown && file.options?.revision === (tab.revision ?? 0) &&
+        file.options?.stateRevision === (tab.stateRevision ?? 0)
+      ))
+    }
+    if (!valid()) throw new Error('Document changed during close confirmation')
+    await drafts.prepareClose(discarded.map(file => file.id), async () => {
+      const { ask } = await import('@tauri-apps/plugin-dialog')
+      return ask(t('draftRecovery.closeWithDrafts'), { title: t('draftRecovery.open'), kind: 'warning' })
+    })
+    if (!valid()) throw new Error('Document changed during draft cleanup')
+  })
+  setAfterCloseFailure(() => {
+    drafts.resume()
+    recoverAfterFailedClose()
+  })
+  bus.on('open-draft-recovery', openDrafts)
+  window.addEventListener('blur', flushDrafts)
+  const startup = startStartupSession().catch((err) => console.error('[session] startup failed:', err))
+  // Never hold up session restore or replace a document opened explicitly.
+  Promise.all([startup, drafts.load()]).then(() => {
+    if (!pending.value.length) return
+    const boot = window as Window & { __MT_RESTORE_SESSION__?: boolean; __MT_INITIAL_PATHS__?: string[] }
+    if (boot.__MT_RESTORE_SESSION__ && !boot.__MT_INITIAL_PATHS__?.length &&
+        !editorStore.tabs.some(tab => !tab.isSaved)) {
+      showDrafts.value = true
+    } else {
+      notice.notify({
+        title: t('draftRecovery.open'),
+        message: t('draftRecovery.description'),
+        type: 'info',
+        showConfirm: true
+      }).then(confirmed => {
+        if (confirmed) return openDrafts()
+      })
+    }
+  })
 
   // Every listener is in place, so this is the moment queued documents can be
   // handed to the tab machinery. The serial entry holds them until restore

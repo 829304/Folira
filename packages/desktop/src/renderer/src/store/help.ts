@@ -110,11 +110,10 @@ export const getBlankFileState = (
   const defaultFilenamePrefix = defaultFileStateWithoutId.filename.split('-')[0]
   let untitleId = Math.max(
     ...tabs.map((f) => {
-      if (f.pathname === '') {
-        return +f.filename.split('-')[1]
-      } else {
-        return 0
-      }
+      // Recovered copies have localized names and no path. Only generated
+      // Untitled-N labels participate in the untitled numbering sequence.
+      if (f.pathname) return 0
+      return Number(/^Untitled-(\d+)$/.exec(f.filename)?.[1] ?? 0)
     }),
     0
   )

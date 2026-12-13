@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "部分本機草稿無法刪除，下次啟動時可能再次出現。仍要結束嗎？",
+    "open": "復原草稿",
+    "description": "選取的草稿會以未儲存的副本開啟，原始檔案維持不變。",
+    "untitled": "未命名文件",
+    "emptyPreview": "空白草稿",
+    "empty": "沒有待復原的草稿。",
+    "later": "稍後",
+    "recover": "復原所選項目（{count}）",
+    "discard": "捨棄所選項目",
+    "confirm": "要永久捨棄選取的 {count} 份草稿嗎？此操作無法復原。",
+    "confirmDiscard": "確認捨棄",
+    "recoveredName": "{name}（已復原）",
+    "writeFailed": "無法暫存草稿，請立即儲存文件。",
+    "readFailed": "無法讀取本機草稿。",
+    "unreadable": "有 {count} 份草稿無法讀取。",
+    "discardFailed": "無法捨棄草稿，請再試一次。"
+  },
   "menu": {
     "counter": {
       "words": "字數",

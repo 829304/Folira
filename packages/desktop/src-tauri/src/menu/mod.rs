@@ -71,6 +71,12 @@ fn file_submenu<R: Runtime>(app: &AppHandle<R>, tr: &Translations) -> tauri::Res
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&item(app, "file:open", &tr.t("menu.file.openFile"), Some("CmdOrCtrl+O"))?)
         .item(&item(app, "file:open-folder", &tr.t("menu.file.openFolder"), Some("CmdOrCtrl+Shift+O"))?)
+        .item(&item(
+            app,
+            "cmd:file.recover-drafts",
+            &tr.t("draftRecovery.open"),
+            None,
+        )?)
         .item(&PredefinedMenuItem::separator(app)?)
         .item(&item(app, "file:save", &tr.t("menu.file.save"), Some("CmdOrCtrl+S"))?)
         .item(&item(app, "file:save-as", &tr.t("menu.file.saveAs"), Some("CmdOrCtrl+Shift+S"))?)

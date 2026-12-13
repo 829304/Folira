@@ -123,7 +123,10 @@ pnpm lint                           # ESLint
 - [x] 新增浅色主题：Bear
 - [x] 新增浅色主题：iA Writer
 - [x] 新增浅色主题：Paper / Sepia
-- [ ] 图片上传（PicGo / 自定义脚本）
+- [x] [图片上传](docs/IMAGE_UPLOAD.md)（PicGo 桌面版、已安装的 PicGo-Core）
+- [x] 恢复上次打开的项目与已保存文件
+- [x] [本地草稿暂存与异常退出恢复](docs/DRAFT_RECOVERY.md)
+- [ ] [本地历史版本](docs/ROADMAP.md)
 - [ ] 自动更新
 - [x] 已有打包工作流：Windows x64、Linux、macOS arm64 / x64
 - [ ] 待完成安装验收：三平台安装、升级与卸载

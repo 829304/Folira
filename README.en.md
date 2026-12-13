@@ -123,7 +123,10 @@ Repository layout, module boundaries and the finer development conventions are i
 - [x] New light theme: Bear
 - [x] New light theme: iA Writer
 - [x] New light theme: Paper / Sepia
-- [ ] Image upload (PicGo or a custom script)
+- [x] [Image upload](docs/IMAGE_UPLOAD.md) with PicGo Desktop or an installed PicGo-Core
+- [x] Restore the previous project and saved document tabs
+- [x] [Local drafts and crash recovery](docs/DRAFT_RECOVERY.md)
+- [ ] [Local version history](docs/ROADMAP.md)
 - [ ] Auto-update
 - [x] Existing packaging workflows: Windows x64, Linux, macOS arm64 and x64
 - [ ] Pending install acceptance: install, upgrade and uninstall on all platforms

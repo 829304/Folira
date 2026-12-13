@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "Some local drafts could not be deleted and may appear again at startup. Quit anyway?",
+    "open": "Recover drafts",
+    "description": "Selected drafts open as unsaved copies. Original files stay unchanged.",
+    "untitled": "Untitled document",
+    "emptyPreview": "Empty draft",
+    "empty": "No drafts to recover.",
+    "later": "Later",
+    "recover": "Recover selected ({count})",
+    "discard": "Discard selected",
+    "confirm": "Permanently discard the selected drafts ({count})? This cannot be undone.",
+    "confirmDiscard": "Discard permanently",
+    "recoveredName": "{name} (recovered)",
+    "writeFailed": "Could not save a draft. Save your document now.",
+    "readFailed": "Could not read local drafts.",
+    "unreadable": "Drafts that could not be read: {count}.",
+    "discardFailed": "Could not discard drafts. Please try again."
+  },
   "menu": {
     "counter": {
       "words": "Words",

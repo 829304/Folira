@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "部分本地草稿无法删除，下次启动时可能再次出现。仍要退出吗？",
+    "open": "恢复草稿",
+    "description": "所选草稿将作为未保存的副本打开，原文件保持不变。",
+    "untitled": "未命名文档",
+    "emptyPreview": "空白草稿",
+    "empty": "没有待恢复的草稿。",
+    "later": "稍后",
+    "recover": "恢复所选（{count}）",
+    "discard": "丢弃所选",
+    "confirm": "要永久丢弃选中的 {count} 份草稿吗？此操作无法撤销。",
+    "confirmDiscard": "确认丢弃",
+    "recoveredName": "{name}（已恢复）",
+    "writeFailed": "无法暂存草稿，请及时保存文档。",
+    "readFailed": "无法读取本地草稿。",
+    "unreadable": "有 {count} 份草稿无法读取。",
+    "discardFailed": "丢弃草稿失败，请重试。"
+  },
   "menu": {
     "counter": {
       "words": "字数",

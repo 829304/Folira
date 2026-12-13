@@ -636,6 +636,10 @@ export const useEditorStore = defineStore('editor', {
           })
           if (typeof savedHistoryId === 'number') {
             tab.lastSavedHistoryId = savedHistoryId
+          } else if (!fileInfo.pathOnly && isSaved && !tab.history.stack.length) {
+            // A recovered copy can be saved before Muya emits its first
+            // history entry. Undo to the initial content then reports id 0.
+            tab.lastSavedHistoryId = 0
           }
           tab.stateRevision = (tab.stateRevision ?? 0) + 1
           noteDocumentStateRevision(tab.id, tab.stateRevision)
@@ -752,10 +756,11 @@ export const useEditorStore = defineStore('editor', {
     },
 
     ASK_FOR_SAVE_ALL(closeTabs: boolean): void {
+      this.flushActiveEditor()
       const { tabs } = this
       const projectStore = useProjectStore()
       const unsavedFiles = tabs
-        .filter((file) => !(file.isSaved && /[^\n]/.test(file.markdown)))
+        .filter((file) => !file.isSaved)
         .map((file) => {
           const { id, filename, pathname, markdown } = file
           const options = getOptionsFromState(file)
@@ -1060,6 +1065,7 @@ export const useEditorStore = defineStore('editor', {
     },
 
     CLOSE_TAB(file: IFileState | null = null): void {
+      this.flushActiveEditor()
       const target = file ?? this.currentFile
       if (target === null) return
 
@@ -1170,6 +1176,7 @@ export const useEditorStore = defineStore('editor', {
     },
 
     CLOSE_SAVED_TABS(): void {
+      this.flushActiveEditor()
       this.tabs
         .filter((f) => f.isSaved)
         .forEach((tab) => {

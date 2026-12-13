@@ -308,6 +308,12 @@ const saveContent = (cm: CMInstance) => {
   }
 }
 
+const flushSource = () => {
+  if (sourceCode.value && editor.value && tabId.value && tabId.value === currentTab.value?.id) {
+    saveContent(editor.value)
+  }
+}
+
 const listenChange = () => {
   editor.value.on('cursorActivity', (cm: CMInstance) => {
     saveContent(cm)
@@ -362,6 +368,7 @@ onMounted(() => {
   }
 
   bus.on('file-loaded', handleFileChange)
+  bus.on('flush-active-editor', flushSource)
   bus.on('invalidate-image-cache', handleInvalidateImageCache)
   bus.on('file-changed', handleFileChange)
   bus.on('selectAll', handleSelectAll)
@@ -410,6 +417,7 @@ onBeforeUnmount(() => {
   if (commitTimer.value) clearTimeout(commitTimer.value)
 
   bus.off('file-loaded', handleFileChange)
+  bus.off('flush-active-editor', flushSource)
   bus.off('invalidate-image-cache', handleInvalidateImageCache)
   bus.off('file-changed', handleFileChange)
   bus.off('selectAll', handleSelectAll)

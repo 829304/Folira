@@ -70,6 +70,12 @@ const commands: CommandDescriptor[] = [
     }
   },
   {
+    id: 'file.recover-drafts',
+    execute: async() => {
+      bus.emit('open-draft-recovery')
+    }
+  },
+  {
     id: 'file.new-window',
     execute: async() => {
       window.electron.ipcRenderer.send('mt::cmd-new-editor-window')

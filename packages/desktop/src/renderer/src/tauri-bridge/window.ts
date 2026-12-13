@@ -40,6 +40,12 @@ let asking = false
 export type CloseFlushResult = 'written' | 'skipped' | 'failed'
 let beforeCloseFlush: (() => Promise<CloseFlushResult>) | null = null
 let beforeDestroyGuard: (() => boolean) | null = null
+let beforeDraftClose: ((discarded: UnsavedFile[]) => Promise<void>) | null = null
+
+/** Only the editor window owns recovery files. Settings must never clear them. */
+export const setBeforeDraftClose = (handler: typeof beforeDraftClose): void => {
+  beforeDraftClose = handler
+}
 let afterCloseFailure: (() => void) | null = null
 // Set only for the "Don't Save" branch: the user explicitly accepted losing
 // the unsaved buffers, so the final guard must not veto that close.
@@ -88,7 +94,7 @@ const reportSessionWriteFailure = async(): Promise<void> => {
   }
 }
 
-const flushAndDestroy = (): Promise<void> => {
+const flushAndDestroy = (discarded: UnsavedFile[] = []): Promise<void> => {
   closing ??= (async() => {
     // The file watchers stay: they live in Rust and are dropped when the window
     // is really gone (`WindowEvent::Destroyed` in lib.rs). Clearing them here
@@ -98,6 +104,7 @@ const flushAndDestroy = (): Promise<void> => {
     await rememberWindowState()
     const sessionResult = await flushSessionBeforeDestroy()
     if (sessionResult === 'failed') await reportSessionWriteFailure()
+    if (beforeDraftClose) await beforeDraftClose(discarded)
     if (!allowUnsavedDestroy && beforeDestroyGuard && !beforeDestroyGuard()) {
       throw new Error('unsaved editor changes survived the close flush')
     }
@@ -220,10 +227,10 @@ const rememberWindowState = async(): Promise<void> => {
   }
 }
 
-export const closeWindow = async(allowUnsaved = false): Promise<void> => {
+export const closeWindow = async(allowUnsaved = false, discarded: UnsavedFile[] = []): Promise<void> => {
   allowUnsavedDestroy = allowUnsaved
   try {
-    await flushAndDestroy()
+    await flushAndDestroy(discarded)
   } finally {
     allowUnsavedDestroy = false
   }
@@ -278,7 +285,7 @@ export const closeWindowConfirm = async(
       }
     }
 
-    await closeWindow(choice === 'dontSave')
+    await closeWindow(choice === 'dontSave', choice === 'dontSave' ? files : [])
   } catch (err) {
     // A rejected dialog or write must not leave the window permanently
     // unclosable: the next request gets to ask again.

@@ -1,4 +1,22 @@
 {
+  "draftRecovery": {
+    "closeWithDrafts": "일부 로컬 초안을 삭제할 수 없어 다음 실행 시 다시 표시될 수 있습니다. 그래도 종료하시겠습니까?",
+    "open": "초안 복구",
+    "description": "선택한 초안을 저장되지 않은 사본으로 엽니다. 원본 파일은 변경되지 않습니다.",
+    "untitled": "제목 없는 문서",
+    "emptyPreview": "빈 초안",
+    "empty": "복구할 초안이 없습니다.",
+    "later": "나중에",
+    "recover": "선택 항목 복구({count})",
+    "discard": "선택 항목 삭제",
+    "confirm": "선택한 초안 {count}개를 영구 삭제하시겠습니까? 이 작업은 취소할 수 없습니다.",
+    "confirmDiscard": "영구 삭제",
+    "recoveredName": "{name} (복구됨)",
+    "writeFailed": "초안을 임시 저장하지 못했습니다. 지금 문서를 저장하세요.",
+    "readFailed": "로컬 초안을 읽을 수 없습니다.",
+    "unreadable": "초안 {count}개를 읽을 수 없습니다.",
+    "discardFailed": "초안을 삭제하지 못했습니다. 다시 시도하세요."
+  },
   "menu": {
     "counter": {
       "words": "단어 수",
