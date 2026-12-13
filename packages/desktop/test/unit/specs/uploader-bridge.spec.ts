@@ -145,6 +145,7 @@ describe('uploadErrorMessage', () => {
       'httpStatus',
       'rejected',
       'invalidResponse',
+      'responseTooLarge',
       'invalidUrl',
       'authRequired',
       'unsupportedSource',
@@ -166,11 +167,11 @@ describe('uploadErrorMessage', () => {
     }
   })
 
-  it('keeps the provider detail after the localized reason', async() => {
+  it('allows numeric HTTP statuses and drops arbitrary provider text', async() => {
     const { uploadErrorMessage } = await load()
 
     expect(uploadErrorMessage({ code: 'rejected', detail: 'blocked by host' })).toBe(
-      `${messages.rejected}: blocked by host`
+      messages.rejected
     )
     expect(uploadErrorMessage({ code: 'httpStatus', detail: '503' })).toBe(
       `${messages.httpStatus}: 503`
@@ -196,9 +197,9 @@ describe('uploadErrorMessage', () => {
     const { uploadErrorMessage } = await load()
 
     expect(uploadErrorMessage({ code: 'mystery' })).toBe(messages.generic)
-    expect(uploadErrorMessage({ code: 'mystery', detail: 'why' })).toBe(`${messages.generic}: why`)
-    expect(uploadErrorMessage(new Error('boom'))).toBe(`${messages.generic}: boom`)
-    expect(uploadErrorMessage('plain rejection')).toBe(`${messages.generic}: plain rejection`)
+    expect(uploadErrorMessage({ code: 'mystery', detail: 'why' })).toBe(messages.generic)
+    expect(uploadErrorMessage(new Error('boom'))).toBe(messages.generic)
+    expect(uploadErrorMessage('plain rejection')).toBe(messages.generic)
     expect(uploadErrorMessage(null)).toBe(messages.generic)
   })
 })
@@ -307,12 +308,25 @@ describe('invoke-backed uploader', () => {
     expect(invoke).not.toHaveBeenCalled()
   })
 
+  it('maps failures once and never passes raw diagnostics to the UI', async() => {
+    const { picgoCoreTestUpload, uploadErrorMessage } = await load()
+    invoke.mockRejectedValueOnce({ code: 'coreNetwork', detail: 'https://private/?token=secret' })
+    const failure = await picgoCoreTestUpload('/opt/picgo').catch(error => error)
+    expect(failure).toBeInstanceOf(Error)
+    expect(uploadErrorMessage(failure)).toBe(messages.coreNetwork)
+    expect(uploadErrorMessage({ code: 'httpStatus', detail: '500 token=secret' })).toBe(messages.httpStatus)
+  })
+
   it('opens the native PicGo-Core picker and passes its result through', async() => {
     const { pickPicgoCorePath } = await load()
 
-    invoke.mockResolvedValueOnce('/opt/picgo')
-    await expect(pickPicgoCorePath()).resolves.toBe('/opt/picgo')
+    const pick = { path: '/opt/picgo', ticket: '42' }
+    invoke.mockResolvedValueOnce(pick)
+    await expect(pickPicgoCorePath()).resolves.toEqual(pick)
     expect(invoke).toHaveBeenCalledWith('pick_picgo_core_path', undefined)
+
+    await (await load()).picgoCoreProbe(pick.path, pick.ticket)
+    expect(invoke).toHaveBeenCalledWith('picgo_core_probe', pick)
 
     // Cancelling the dialog is a normal outcome, not an error.
     invoke.mockResolvedValueOnce(null)

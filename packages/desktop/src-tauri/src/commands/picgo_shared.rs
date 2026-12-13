@@ -49,21 +49,36 @@ pub(crate) struct PicgoUploadRequest {
 
 /// A failed upload as the renderer receives it.
 ///
-/// `code` is the stable machine-readable value it maps to a localized message;
-/// `detail` is the provider's own explanation (kept as a suffix because it is
-/// the only part that says why this upload in particular failed).
+/// The renderer maps the stable error code to a localized message.
+/// Local diagnostics may contain provider credentials and paths. Only a
+/// structured code and an explicitly constructed HTTP status may cross IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct PicgoUploadError {
     pub(crate) code: String,
+    #[serde(skip)]
     pub(crate) detail: String,
+    #[serde(rename = "detail", skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
 }
 
 impl PicgoUploadError {
+    pub(crate) fn http(status: u16) -> Self {
+        let code = if matches!(status, 401 | 403) {
+            "authRequired"
+        } else {
+            "httpStatus"
+        };
+        let mut error = Self::new(code, format!("HTTP {status}"));
+        error.status = Some(status.to_string());
+        error
+    }
+
     pub(crate) fn new(code: &str, detail: impl Into<String>) -> Self {
         Self {
             code: code.to_string(),
             detail: detail.into(),
+            status: None,
         }
     }
 }
@@ -298,6 +313,28 @@ pub(crate) fn excerpt(text: &str) -> String {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn untrusted_diagnostics_never_cross_ipc() {
+        let secret = "https://name:secret@cdn.invalid/img?signature=test /private/path";
+        for code in [
+            "httpStatus",
+            "coreExit",
+            "invalidUrl",
+            "rejected",
+            "coreNetwork",
+        ] {
+            let error = PicgoUploadError::new(code, secret);
+            assert_eq!(
+                serde_json::to_value(error).unwrap(),
+                serde_json::json!({"code":code})
+            );
+        }
+        assert_eq!(
+            validate_url(secret.split_whitespace().next().unwrap()).unwrap(),
+            secret.split_whitespace().next().unwrap()
+        );
+    }
 
     fn scratch_dir() -> PathBuf {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

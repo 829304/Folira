@@ -1,4 +1,18 @@
 {
+  "picgoSetup": {
+    "title": "PicGo-Core kur veya bul",
+    "existing": "{shell} içinde PATH araması da yapabilirsiniz. Kaynağı doğrulayın.",
+    "install": "Node.js 22.12+ ve npm önerilir. Genel sürümü koruyarak ayrı kurulum için {shell} içinde çalıştırın.",
+    "copy": "Komutu kopyala",
+    "docs": "Resmî kılavuz",
+    "copied": "Kopyalandı",
+    "copyFailed": "Elle kopyalayın",
+    "configure": "Yalnızca paylaşılan PicGo varsayılan hizmetini değiştirmek için çalıştırın. Diğer uygulamalar etkilenebilir.",
+    "choose": "Önce bu yolu kontrol edin. Yukarıdan güvenilir bir çalıştırılabilir dosya seçin.",
+    "desktop": "PicGo’yu başlatın, ayarlardan 36677 bağlantı noktasında PicGo-Server’ı açın ve yeniden kontrol edin.",
+    "inspect": "Bu kurulum için önce hizmet türünü kontrol edin. Yapılandırılmışsa sonraki adımı atlayın.",
+    "openFailed": "Kılavuz açılamadı. Aşağıdaki bağlantıyı kopyalayın."
+  },
   "localHistory": {
     "confirm": "Geri yüklemeyi onayla",
     "refresh": "Yenile",
@@ -654,9 +668,7 @@
           "stateReady": "PicGo-Core hazır",
           "version": "Sürüm: {version}",
           "executableFilter": "PicGo-Core çalıştırılabilir dosyası",
-          "configGuideTitle": "Görsel barındırıcısını yapılandır",
-          "configGuide": "Görsel barındırıcısını seçmek için terminalde picgo set uploader çalıştırın veya ~/.picgo/config.json dosyasını düzenleyin. S3, R2 ve MinIO PicGo yükleyici eklentileriyle desteklenir.",
-          "configGuideHint": "Bu panel yalnızca çalıştırılabilir dosyayı seçer; yüklemeler PicGo-Core içinde zaten yapılandırılmış barındırıcıyı ve eklentileri kullanır.",
+
           "stateNeedsSelection": "PicGo-Core bu oturumda yeniden seçilmelidir",
           "needsSelectionHint": "Kaydedilen yol yalnızca bilgi amaçlı gösterilir. Algılamadan veya kullanmadan önce PicGo-Core çalıştırılabilir dosyasını yeniden seçin."
         }
@@ -1012,6 +1024,7 @@
       "rejected": "PicGo refused the upload",
       "invalidUrl": "PicGo returned an invalid image URL",
       "invalidResponse": "PicGo returned an unexpected response",
+      "responseTooLarge": "PicGo yanıtı 256 KiB sınırını aşıyor",
       "httpStatus": "PicGo returned an unexpected HTTP status",
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",

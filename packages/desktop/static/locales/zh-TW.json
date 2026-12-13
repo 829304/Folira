@@ -1,4 +1,18 @@
 {
+  "picgoSetup": {
+    "title": "安裝或尋找 PicGo-Core",
+    "existing": "也可在 {shell} 中查找 PATH 內的安裝。請核對來源。",
+    "install": "首次安裝建議使用 Node.js 22.12+ 和 npm。在 {shell} 中手動執行，不取代全域版本。",
+    "copy": "複製安裝指令",
+    "docs": "官方說明",
+    "copied": "已複製",
+    "copyFailed": "請手動複製",
+    "configure": "僅需變更時執行。會修改共用的 PicGo 預設圖床，可能影響其他應用程式。",
+    "choose": "先檢查此路徑。已有可信任的啟動程式時，按上方「選擇」。",
+    "desktop": "請啟動 PicGo 桌面版，在設定中啟用 PicGo-Server，將連接埠設為 36677，然後重新檢查。",
+    "inspect": "以下指令適用於上述獨立安裝。先查看目前圖床類型，已設定好可跳過下一步。",
+    "openFailed": "無法開啟官方說明，請複製下方網址。"
+  },
   "localHistory": {
     "confirm": "確認還原",
     "refresh": "重新整理",
@@ -654,9 +668,7 @@
           "stateReady": "PicGo-Core 已就緒",
           "version": "版本：{version}",
           "executableFilter": "PicGo-Core 執行檔",
-          "configGuideTitle": "設定圖床",
-          "configGuide": "在終端機執行 picgo set uploader，或編輯 ~/.picgo/config.json 來選擇圖床。S3、R2 與 MinIO 可透過 PicGo 上傳外掛支援。",
-          "configGuideHint": "此外掛僅決定要執行哪個執行檔；上傳會使用 PicGo-Core 中已設定的圖床與外掛。",
+
           "stateNeedsSelection": "本工作階段需要重新選擇 PicGo-Core",
           "needsSelectionHint": "這裡只顯示已儲存的路徑。請重新選擇 PicGo-Core 執行檔，之後才能偵測或使用。"
         }
@@ -1012,6 +1024,7 @@
       "rejected": "PicGo 拒絕了這次上傳",
       "invalidUrl": "PicGo 傳回了無效的圖片網址",
       "invalidResponse": "PicGo 傳回了無法辨識的回應",
+      "responseTooLarge": "PicGo 回應超過 256 KiB",
       "httpStatus": "PicGo 傳回了非預期的 HTTP 狀態",
       "authRequired": "PicGo 需要重新登入",
       "generic": "圖片上傳失敗",

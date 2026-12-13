@@ -1,4 +1,18 @@
 {
+  "picgoSetup": {
+    "title": "PicGo-Core のインストールと検索",
+    "existing": "{shell} で PATH も検索できます。入手元を確認してください。",
+    "install": "Node.js 22.12+ と npm を推奨します。{shell} で実行するとグローバル版を保持して別途インストールします。",
+    "copy": "コマンドをコピー",
+    "docs": "公式ガイド",
+    "copied": "コピー済み",
+    "copyFailed": "手動でコピーしてください",
+    "configure": "変更時のみ実行してください。PicGo の共通の既定値が変わり、他のアプリにも影響します。",
+    "choose": "まずこの場所を確認し、上のボタンから信頼できる実行ファイルを選択してください。",
+    "desktop": "PicGo を起動し、設定で PicGo-Server をポート 36677 で有効にして再確認してください。",
+    "inspect": "上記のインストールでは、まずアップロード先の種類を確認します。設定済みなら次は不要です。",
+    "openFailed": "ガイドを開けません。下のリンクをコピーしてください。"
+  },
   "localHistory": {
     "confirm": "復元を確定",
     "refresh": "更新",
@@ -654,9 +668,7 @@
           "stateReady": "PicGo-Core の準備ができました",
           "version": "バージョン: {version}",
           "executableFilter": "PicGo-Core 実行ファイル",
-          "configGuideTitle": "画像ホストの設定",
-          "configGuide": "ターミナルで picgo set uploader を実行するか、~/.picgo/config.json を編集して画像ホストを設定します。S3・R2・MinIO は PicGo のアップローダープラグインで利用できます。",
-          "configGuideHint": "このパネルは実行ファイルの選択のみを行います。アップロードは PicGo-Core に設定済みのホストとプラグインを使用します。",
+
           "stateNeedsSelection": "このセッションで PicGo-Core を再選択してください",
           "needsSelectionHint": "保存されたパスは表示のみです。検出・使用するには、PicGo-Core の実行ファイルを再度選択してください。"
         }
@@ -1012,6 +1024,7 @@
       "rejected": "PicGo refused the upload",
       "invalidUrl": "PicGo returned an invalid image URL",
       "invalidResponse": "PicGo returned an unexpected response",
+      "responseTooLarge": "PicGo の応答が 256 KiB を超えています",
       "httpStatus": "PicGo returned an unexpected HTTP status",
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",

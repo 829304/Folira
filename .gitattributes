@@ -1,0 +1,2 @@
+# This manifest is tracked with CRLF. Keep whitespace checks for spaces and tabs.
+packages/desktop/package.json whitespace=cr-at-eol,blank-at-eol,blank-at-eof,space-before-tab

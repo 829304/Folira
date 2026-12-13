@@ -33,8 +33,6 @@ export interface PicgoCoreProbe {
   status: PicgoCoreProbeStatus
   /** Version reported by a ready executable. */
   version?: string
-  /** Diagnostic suffix; shown under a failure, never used as the whole message. */
-  detail?: string
 }
 
 /**
@@ -95,6 +93,7 @@ const KNOWN_ERROR_CODES = [
   'httpStatus',
   'rejected',
   'invalidResponse',
+  'responseTooLarge',
   'invalidUrl',
   'authRequired',
   'unsupportedSource',
@@ -212,30 +211,26 @@ const failureOf = (error: unknown): BackendFailure => {
   }
 }
 
-/**
- * The message the editor shows for a rejected upload.
- *
- * Rust reports failures as `{code, detail}`. Every code the backend can emit has
- * a locale key, so the UI never renders a raw key or an `[object Object]`; the
- * provider's own detail is kept as a suffix because it is the only part that
- * varies (which host, which status). HTTP 401/403 arrive as `authRequired`
- * rather than `httpStatus`, so the sign-in text is chosen by the code alone;
- * `httpStatus` covers every other unexpected status.
- */
+// Only bridge-localized failures and numeric HTTP status codes are safe
+// to display. A rejected IPC string can include provider tokens or paths.
+class UploadFailure extends Error {}
+
 export const uploadErrorMessage = (error: unknown): string => {
+  if (error instanceof UploadFailure) return error.message
   const { code, detail } = failureOf(error)
   const message = code && isKnownErrorCode(code)
     ? t(`notifications.imageUpload.${code}`)
     : t('notifications.imageUpload.generic')
-  const reason = detail ?? (typeof error === 'string' ? error : error instanceof Error ? error.message : '')
-  return reason ? `${message}: ${reason}` : message
+  return (code === 'httpStatus' || code === 'authRequired') && detail && /^[1-5][0-9]{2}$/.test(detail)
+    ? `${message}: ${detail}`
+    : message
 }
 
 const invokeUpload = async<T>(command: string, args?: Record<string, unknown>): Promise<T> => {
   try {
     return (await invoke(command, args)) as T
   } catch (error) {
-    throw new Error(uploadErrorMessage(error))
+    throw new UploadFailure(uploadErrorMessage(error))
   }
 }
 
@@ -276,8 +271,8 @@ export const picgoStatus = (): Promise<PicgoStatus> => invokeUpload<PicgoStatus>
 
 export const picgoTestUpload = (): Promise<string> => invokeUpload<string>('picgo_test_upload')
 
-export const picgoCoreProbe = (path: string): Promise<PicgoCoreProbe> =>
-  invokeUpload<PicgoCoreProbe>('picgo_core_probe', { path })
+export const picgoCoreProbe = (path: string, ticket?: string): Promise<PicgoCoreProbe> =>
+  invokeUpload<PicgoCoreProbe>('picgo_core_probe', ticket ? { path, ticket } : { path })
 
 export const picgoCoreTestUpload = (corePath: string): Promise<string> =>
   invokeUpload<string>('picgo_core_test_upload', { corePath })
@@ -294,12 +289,6 @@ export const picgoCoreSessionStatus = (
 ): Promise<PicgoCoreSessionStatus> =>
   invokeUpload<PicgoCoreSessionStatus>('picgo_core_session_status', { path })
 
-/**
- * Open the native picker for the PicGo-Core executable.
- *
- * The shell records the choice, and only a path picked here in this process may
- * be probed or uploaded: the backend keeps a process-local "ready" gate that a
- * path read from disk cannot open. Resolves to `null` when the user cancels.
- */
-export const pickPicgoCorePath = (): Promise<string | null> =>
-  invokeUpload<string | null>('pick_picgo_core_path')
+/** A picker result has no effect until the active panel claims it with its probe. */
+export const pickPicgoCorePath = (): Promise<{ path: string; ticket: string } | null> =>
+  invokeUpload<{ path: string; ticket: string } | null>('pick_picgo_core_path')

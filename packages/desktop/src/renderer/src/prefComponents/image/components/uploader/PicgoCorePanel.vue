@@ -16,6 +16,7 @@
       {{ t('preferences.image.uploader.picgoCore.description') }}
     </p>
 
+    <picgo-setup />
     <div class="picgo-core-panel__path">
       <label class="picgo-core-panel__label">{{ t('preferences.image.uploader.picgoCore.pathLabel') }}</label>
       <el-input
@@ -27,7 +28,7 @@
       <el-button
         size="mini"
         :disabled="!canProbe"
-        @click="detect"
+        @click="detect()"
       >
         {{ probing ? t('preferences.image.uploader.picgoCore.detecting') : t('preferences.image.uploader.picgoCore.detect') }}
       </el-button>
@@ -49,13 +50,6 @@
     </div>
 
     <div
-      v-if="stateDetails"
-      class="picgo-core-panel__detail"
-    >
-      {{ stateDetails }}
-    </div>
-
-    <div
       v-if="needsSelectionHint"
       class="picgo-core-panel__detail"
     >
@@ -67,7 +61,7 @@
       class="picgo-core-panel__verified"
     >
       <strong>{{ t('preferences.image.uploader.picgoServer.uploadVerified') }}</strong>
-      <code class="picgo-core-panel__url">{{ verifiedUrl }}</code>
+      <code class="picgo-core-panel__url">{{ testUrlLabel(verifiedUrl) }}</code>
     </div>
 
     <div
@@ -87,14 +81,6 @@
         {{ t('preferences.image.uploader.picgoServer.testUpload') }}
       </button>
     </div>
-
-    <div class="picgo-core-panel__guide">
-      <h6>{{ t('preferences.image.uploader.picgoCore.configGuideTitle') }}</h6>
-      <p>{{ t('preferences.image.uploader.picgoCore.configGuide') }}</p>
-      <p class="picgo-core-panel__hint">
-        {{ t('preferences.image.uploader.picgoCore.configGuideHint') }}
-      </p>
-    </div>
   </div>
 </template>
 
@@ -103,6 +89,8 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { storeToRefs } from 'pinia'
 import { usePreferencesStore } from '@/store/preferences'
+import PicgoSetup from './PicgoSetup.vue'
+import { testUrlLabel } from './picgoSetup'
 import { uploadErrorMessage, type PicgoCoreProbe } from '@/tauri-bridge/upload'
 import {
   canProbePicgoCore,
@@ -116,7 +104,7 @@ import {
 const { t } = useI18n()
 
 const preferenceStore = usePreferencesStore()
-const { picgoCorePath } = storeToRefs(preferenceStore)
+const { picgoCorePath, currentUploader } = storeToRefs(preferenceStore)
 
 const path = ref('')
 /** True only after the native picker returned the current path in this session. */
@@ -175,14 +163,6 @@ const versionLabel = computed((): string => {
     : ''
 })
 
-// Only a failed probe shows the backend's detail; a ready probe has nothing to
-// explain, and a stale one is cleared before this renders.
-const stateDetails = computed((): string =>
-  status.value === 'pathInvalid' || status.value === 'runtimeMissing' || status.value === 'unsupportedVersion'
-    ? probe.value?.detail?.trim() ?? ''
-    : ''
-)
-
 // A stored path is display-only: the native picker has to return it again in
 // this process before the backend will run it.
 const needsSelectionHint = computed((): string =>
@@ -224,7 +204,7 @@ const restoreSessionStatus = async (value: string): Promise<void> => {
   }
 }
 
-const detect = async (): Promise<void> => {
+const detect = async (ticket?: string): Promise<void> => {
   const value = normalizeCorePath(path.value)
   // Only a path the native picker returned in this process is probe-able: a
   // persisted path has not been authorized by the shell's process-local gate.
@@ -235,36 +215,36 @@ const detect = async (): Promise<void> => {
   path.value = value
   probing.value = true
   try {
-    const result = await window.uploader.picgoCoreProbe(value)
+    const result = await window.uploader.picgoCoreProbe(value, ticket)
     if (!current()) return
     probe.value = result
-    if (result.status !== 'ready' && result.detail) errorMessage.value = result.detail
   } catch (error) {
     if (!current()) return
-    probe.value = { status: 'pathInvalid', detail: uploadErrorMessage(error) }
+    probe.value = { status: 'pathInvalid' }
     errorMessage.value = uploadErrorMessage(error)
   } finally {
     if (current()) probing.value = false
   }
 }
 
+let pickerEpoch = 0
 const choose = async (): Promise<void> => {
   if (choosing.value || probing.value) return
+  const epoch = ++pickerEpoch
   choosing.value = true
   try {
-    // The native command records the pick and authorizes it for this process;
-    // the renderer never receives a path it may execute without that.
     const selected = await window.uploader.pickPicgoCorePath()
-    if (typeof selected !== 'string' || !normalizeCorePath(selected)) return
+    if (epoch !== pickerEpoch || currentUploader.value !== 'picgoCore' || !selected?.ticket || !normalizeCorePath(selected.path)) return
     resetSelection()
-    path.value = normalizeCorePath(selected)
+    path.value = normalizeCorePath(selected.path)
     selectedThisSession.value = true
+    const probingPick = detect(selected.ticket)
     preferenceStore.SET_USER_DATA({ type: 'picgoCorePath', value: path.value })
-    await detect()
+    await probingPick
   } catch (error) {
-    errorMessage.value = uploadErrorMessage(error)
+    if (epoch === pickerEpoch) errorMessage.value = uploadErrorMessage(error)
   } finally {
-    choosing.value = false
+    if (epoch === pickerEpoch) choosing.value = false
   }
 }
 
@@ -289,7 +269,10 @@ const testUpload = async (): Promise<void> => {
   }
 }
 
-onUnmounted(requests.invalidate)
+onUnmounted(() => {
+  pickerEpoch++
+  requests.invalidate()
+})
 
 onMounted(() => {
   path.value = typeof picgoCorePath.value === 'string' ? picgoCorePath.value : ''
@@ -308,12 +291,14 @@ watch(picgoCorePath, (stored) => {
   // The write we just made echoes back through the store; comparing the
   // normalized strings keeps that echo from dropping the fresh selection.
   if (normalizeCorePath(next) === normalizeCorePath(path.value)) return
+  pickerEpoch++
+  choosing.value = false
   path.value = next
   selectedThisSession.value = false
   resetSelection()
   // Another window may have selected and probed this path in this process.
   if (next) restoreSessionStatus(next).catch(() => undefined)
-})
+}, { flush: 'sync' })
 </script>
 
 <style scoped>
@@ -392,6 +377,7 @@ watch(picgoCorePath, (stored) => {
   font-weight: 500;
 }
 
+.picgo-core-panel__status--needsSelection,
 .picgo-core-panel__status--unconfigured,
 .picgo-core-panel__status--checking,
 .picgo-core-panel__status--notChecked {
@@ -450,26 +436,4 @@ watch(picgoCorePath, (stored) => {
   gap: 10px;
 }
 
-.picgo-core-panel__guide {
-  margin-top: 15px;
-  padding-top: 10px;
-  border-top: 1px solid var(--editorColor10);
-  color: var(--editorColor60);
-}
-
-.picgo-core-panel__guide h6 {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--editorColor);
-}
-
-.picgo-core-panel__guide p {
-  margin: 0 0 6px;
-  font-size: 13px;
-}
-
-.picgo-core-panel__hint {
-  color: var(--editorColor60);
-}
 </style>

@@ -25,7 +25,7 @@
       class="picgo-panel__verified"
     >
       <strong>{{ t('preferences.image.uploader.picgoServer.uploadVerified') }}</strong>
-      <code class="picgo-panel__url">{{ verifiedUrl }}</code>
+      <code class="picgo-panel__url">{{ testUrlLabel(verifiedUrl) }}</code>
     </div>
 
     <div
@@ -35,6 +35,12 @@
       {{ errorMessage }}
     </div>
 
+    <p
+      v-if="phase === 'unreachable'"
+      class="picgo-panel__hint"
+    >
+      {{ t('picgoSetup.desktop') }}
+    </p>
     <div class="picgo-panel__actions">
       <button
         class="picgo-panel__test"
@@ -52,7 +58,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { PICGO_DEFAULT_PORT } from '@/tauri-bridge/upload'
+import { PICGO_DEFAULT_PORT, uploadErrorMessage } from '@/tauri-bridge/upload'
+import { testUrlLabel } from './picgoSetup'
 
 // Reachability and upload verification are separate facts: the server can be
 // listening while the configured image host rejects every upload. `verifiedUrl`
@@ -86,7 +93,7 @@ const refresh = async (): Promise<void> => {
     phase.value = status.running ? 'reachable' : 'unreachable'
   } catch (error) {
     phase.value = 'unreachable'
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    errorMessage.value = uploadErrorMessage(error)
   }
 }
 
@@ -96,13 +103,14 @@ const testUpload = async (): Promise<void> => {
   if (!window.confirm(t('preferences.image.uploader.picgoServer.testWarning'))) return
 
   testing.value = true
+  verifiedUrl.value = null
   errorMessage.value = null
   try {
     verifiedUrl.value = await window.uploader.picgoTestUpload()
     phase.value = 'reachable'
   } catch (error) {
     verifiedUrl.value = null
-    errorMessage.value = error instanceof Error ? error.message : String(error)
+    errorMessage.value = uploadErrorMessage(error)
   } finally {
     testing.value = false
   }
@@ -114,6 +122,11 @@ onMounted(() => {
 </script>
 
 <style scoped>
+.picgo-panel__hint {
+  margin: 8px 0;
+  color: var(--editorColor80);
+  line-height: 1.5;
+}
 .picgo-panel {
   margin: 15px 0;
   padding: 15px;

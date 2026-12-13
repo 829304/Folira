@@ -29,8 +29,8 @@
 // re-fingerprints before spawning, keeping the lock until the process exits.
 // (`picgo_core_session_status` re-reads the fingerprint without executing, so a
 // stale ready record is reported as not-ready.)
-// (The `.cmd` shim's `node_modules` script is outside the launcher check: the
-// shim is immutable but what it loads is not fingerprinted — residual risk.)
+// Standard npm layouts include the package manifest, CLI and main bundle.
+// Transitive dependencies and user plugins remain managed by PicGo.
 //
 // Renderer-facing failure codes from this module: coreNotConfigured,
 // coreNotReady, coreNotExecutable, coreSpawnFailed, coreTimeout, coreExit,
@@ -114,7 +114,8 @@ pub struct PicgoCoreProbe {
     // Omitted rather than `null`: the bridge types both as optional strings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    // CLI output is local only. It can include tokens, paths and plugin logs.
+    #[serde(skip)]
     pub detail: Option<String>,
 }
 
@@ -229,6 +230,7 @@ struct SelectedCores {
 }
 
 impl SelectedCores {
+    #[cfg(test)]
     fn select(&self, path: &Path) -> Option<PathBuf> {
         let canonical = std::fs::canonicalize(path).ok()?;
         if let Ok(mut slot) = self.path.lock() {
@@ -260,6 +262,7 @@ fn selected_cores() -> &'static SelectedCores {
 
 /// Record the path returned by the native picker and drop any earlier ready
 /// state: a different file (or the same file re-picked) must be probed again.
+#[cfg(test)]
 fn accept_picked_path(
     selected: &SelectedCores,
     ready: &ReadyCores,
@@ -355,7 +358,8 @@ fn lock_launcher(_path: &Path) -> Result<LauncherLock, String> {
 /// re-checks the fingerprint before spawning.
 struct ReadyCore {
     path: PathBuf,
-    fingerprint: u64,
+    fingerprint: [u8; 32],
+    revoked: Arc<AtomicBool>,
     /// Version reported by the probe; surfaced by `picgo_core_session_status`
     /// only after that command re-verifies the fingerprint (no execution).
     version: String,
@@ -401,7 +405,8 @@ impl ProbeTicket<'_> {
 #[derive(Debug)]
 struct ReadySnapshot {
     path: PathBuf,
-    fingerprint: u64,
+    fingerprint: [u8; 32],
+    revoked: Arc<AtomicBool>,
 }
 
 impl ReadyCores {
@@ -423,13 +428,19 @@ impl ReadyCores {
 
     /// The fingerprint and version recorded by the probe for this canonical
     /// path. Registry lookup only — the caller decides whether to re-read.
-    fn record_for(&self, path: &Path) -> Option<(u64, String)> {
+    fn record_for(&self, path: &Path) -> Option<([u8; 32], String, Arc<AtomicBool>)> {
         self.state.lock().ok().and_then(|state| {
             state
                 .record
                 .as_ref()
                 .filter(|record| record.path == path)
-                .map(|record| (record.fingerprint, record.version.clone()))
+                .map(|record| {
+                    (
+                        record.fingerprint,
+                        record.version.clone(),
+                        record.revoked.clone(),
+                    )
+                })
         })
     }
 
@@ -449,18 +460,21 @@ impl ReadyCores {
                 format!("the PicGo-Core path cannot be opened: {error}"),
             )
         })?;
-        let Some((ready_path, fingerprint)) = self.state.lock().ok().and_then(|state| {
-            state
-                .record
-                .as_ref()
-                .map(|record| (record.path.clone(), record.fingerprint))
+        let Some((ready_path, fingerprint, revoked)) = self.state.lock().ok().and_then(|state| {
+            state.record.as_ref().map(|record| {
+                (
+                    record.path.clone(),
+                    record.fingerprint,
+                    record.revoked.clone(),
+                )
+            })
         }) else {
             return Err(PicgoUploadError::new(
                 "coreNotConfigured",
                 "PicGo-Core has not been verified yet; probe it in the settings first",
             ));
         };
-        if ready_path != canonical {
+        if ready_path != canonical || revoked.load(Ordering::Acquire) {
             return Err(PicgoUploadError::new(
                 "coreNotReady",
                 format!(
@@ -472,6 +486,7 @@ impl ReadyCores {
         Ok(ReadySnapshot {
             path: canonical,
             fingerprint,
+            revoked,
         })
     }
 }
@@ -488,18 +503,21 @@ fn upload_with_snapshot(
     timeout: Duration,
 ) -> Result<String, PicgoUploadError> {
     let _lock = lock_launcher(&snapshot.path).map_err(|detail| {
+        snapshot.revoked.store(true, Ordering::Release);
         PicgoUploadError::new(
             "coreNotReady",
             format!("cannot lock the PicGo-Core launcher for upload: {detail}"),
         )
     })?;
     let current = content_fingerprint(&snapshot.path).map_err(|error| {
+        snapshot.revoked.store(true, Ordering::Release);
         PicgoUploadError::new(
             "coreNotReady",
             format!("cannot re-read the verified PicGo-Core file: {error}"),
         )
     })?;
-    if current != snapshot.fingerprint {
+    if current != snapshot.fingerprint || snapshot.revoked.load(Ordering::Acquire) {
+        snapshot.revoked.store(true, Ordering::Release);
         return Err(PicgoUploadError::new(
             "coreNotReady",
             "the PicGo-Core file changed after it was probed; probe it again",
@@ -513,35 +531,130 @@ fn ready_cores() -> &'static ReadyCores {
     READY.get_or_init(ReadyCores::default)
 }
 
-/// FNV-1a over the executable's bytes.
-///
-/// Change detection for the probe→upload window, not a security hash: the file
-/// is the user's own tool, and the point is to notice a replacement between the
-/// two commands (a slow local tamper or a half-finished install).
-fn content_fingerprint(path: &Path) -> std::io::Result<u64> {
-    let mut file = std::fs::File::open(path)?;
-    let mut fingerprint: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut buffer = [0u8; 8192];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
+/// Include the standard npm local/global shim targets. Unix symlinks have
+/// already been canonicalized to picgo/bin/picgo by the native picker.
+fn content_fingerprint(path: &Path) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let mut digest = Sha256::new();
+    let mut add = |file: &Path| -> std::io::Result<()> {
+        let meta = std::fs::metadata(file)?;
+        if !meta.is_file() {
+            return Err(std::io::Error::other("expected a regular Core file"));
         }
-        for byte in &buffer[..read] {
-            fingerprint ^= u64::from(*byte);
-            fingerprint = fingerprint.wrapping_mul(0x100_0000_01b3);
+        let mut input = std::fs::File::open(file)?;
+        digest.update(meta.len().to_le_bytes());
+        let mut buf = [0; 16384];
+        loop {
+            let n = input.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            digest.update(&buf[..n]);
+        }
+        Ok(())
+    };
+    add(path)?;
+    if let Some(parent) = path.parent() {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase();
+        let root = if path.ends_with("picgo/bin/picgo") {
+            parent.parent().map(Path::to_path_buf)
+        } else if matches!(name.as_str(), "picgo.cmd" | "picgo.bat" | "picgo") {
+            if parent.ends_with(".bin") {
+                parent.parent().map(|dir| dir.join("picgo"))
+            } else {
+                Some(parent.join("node_modules/picgo"))
+            }
+        } else {
+            None
+        };
+        if let Some(root) = root {
+            if root.try_exists()? {
+                add(&root.join("package.json"))?;
+                add(&root.join("bin/picgo"))?;
+                for bundle in ["dist/index.cjs.js", "dist/index.js"] {
+                    let file = root.join(bundle);
+                    if file.try_exists()? {
+                        add(&file)?;
+                    }
+                }
+            }
         }
     }
-    Ok(fingerprint)
+    Ok(digest.finalize().into())
 }
 
-/// Let the user choose the PicGo-Core launcher in the native file dialog.
-///
-/// This is the only way a Core path enters the process: the returned path is
-/// recorded as the selected one, and `picgo_core_probe` refuses everything else.
-/// Returns `None` when the dialog is cancelled.
+// Dialog completion alone must never replace the active grant. A live
+// panel claims its exact native selection once when starting the probe.
+#[derive(Default)]
+struct PendingPick {
+    generation: u64,
+    staged: Option<(String, PathBuf)>,
+}
+
+impl PendingPick {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.staged = None;
+        self.generation
+    }
+
+    fn stage(&mut self, generation: u64, canonical: PathBuf) -> Option<CorePick> {
+        if self.generation != generation {
+            return None;
+        }
+        let path = launch_path(&canonical).to_str()?.to_owned();
+        let mut bytes = [0; 16];
+        getrandom::fill(&mut bytes).ok()?;
+        let ticket = format!("{:032x}", u128::from_le_bytes(bytes));
+        self.staged = Some((ticket.clone(), canonical));
+        Some(CorePick { path, ticket })
+    }
+
+    fn claim(
+        &mut self,
+        ticket: &str,
+        raw: &str,
+        selected: &SelectedCores,
+        ready: &ReadyCores,
+    ) -> bool {
+        if self.staged.as_ref().map(|(id, _)| id.as_str()) != Some(ticket) {
+            return false;
+        }
+        let Some((_, path)) = self.staged.take() else {
+            return false;
+        };
+        if launch_path(&path).to_str() != Some(raw)
+            || std::fs::canonicalize(&path).ok().as_ref() != Some(&path)
+        {
+            return false;
+        }
+        let Ok(mut active) = selected.path.lock() else {
+            return false;
+        };
+        ready.clear();
+        *active = Some(path);
+        true
+    }
+}
+
+#[derive(Serialize)]
+pub struct CorePick {
+    path: String,
+    ticket: String,
+}
+
+static PENDING_PICK: Mutex<PendingPick> = Mutex::new(PendingPick {
+    generation: 0,
+    staged: None,
+});
+
 #[tauri::command]
-pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<String> {
+pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<CorePick> {
+    let generation = PENDING_PICK.lock().ok()?.begin();
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
     let builder = app.dialog().file();
     #[cfg(windows)]
@@ -551,9 +664,8 @@ pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<String> {
     });
     let chosen = receiver.recv().await.flatten()?;
     let path = chosen.into_path().ok()?;
-    let canonical = accept_picked_path(selected_cores(), ready_cores(), &path)?;
-    // Hand back the ordinary spelling; the canonical path stays the identity.
-    Some(launch_path(&canonical).to_string_lossy().into_owned())
+    let canonical = std::fs::canonicalize(path).ok()?;
+    PENDING_PICK.lock().ok()?.stage(generation, canonical)
 }
 
 /// Probe a user-selected PicGo-Core path.
@@ -562,8 +674,20 @@ pub async fn pick_picgo_core_path(app: tauri::AppHandle) -> Option<String> {
 /// what arms the upload gate: only a ready result lets `picgo_core_upload`
 /// run this same executable.
 #[tauri::command]
-pub async fn picgo_core_probe(path: String) -> PicgoCoreProbe {
+pub async fn picgo_core_probe(path: String, ticket: Option<String>) -> PicgoCoreProbe {
     let selected = selected_cores();
+    if let Some(ticket) = ticket {
+        let claimed = PENDING_PICK
+            .lock()
+            .is_ok_and(|mut pending| pending.claim(&ticket, &path, selected, ready_cores()));
+        if !claimed {
+            return PicgoCoreProbe {
+                status: PicgoCoreProbeStatus::PathInvalid,
+                version: None,
+                detail: None,
+            };
+        }
+    }
     // Claim the ticket before scheduling work: an older slow worker must never
     // become the newest probe just because the pool started it later.
     let ready = ready_cores().begin_probe();
@@ -657,7 +781,7 @@ fn session_status(
     // The record can be older than the file (the probe releases its lock so a
     // reinstall can proceed). Re-read the bytes before claiming ready; a
     // changed/unreadable launcher is reported as selected-but-not-ready.
-    let Some((fingerprint, version)) = ready.record_for(&canonical) else {
+    let Some((fingerprint, version, revoked)) = ready.record_for(&canonical) else {
         return PicgoCoreSessionStatus {
             selected,
             ready: false,
@@ -665,7 +789,10 @@ fn session_status(
         };
     };
     let current = content_fingerprint(&canonical).ok();
-    let fresh = current == Some(fingerprint);
+    if current != Some(fingerprint) {
+        revoked.store(true, Ordering::Release);
+    }
+    let fresh = selected && !revoked.load(Ordering::Acquire);
     PicgoCoreSessionStatus {
         selected,
         ready: fresh,
@@ -1036,6 +1163,7 @@ fn run_probe(
     if !ready.publish(Some(ReadyCore {
         path: canonical,
         fingerprint,
+        revoked: Arc::default(),
         version: display.clone(),
     })) {
         return PicgoCoreProbe {
@@ -1053,7 +1181,7 @@ fn run_probe(
 
 /// `None` when the launcher still hashes to `expected`; otherwise the
 /// `pathInvalid` detail. The message matters: the settings panel shows it.
-fn launcher_changed(path: &Path, expected: u64) -> Option<String> {
+fn launcher_changed(path: &Path, expected: [u8; 32]) -> Option<String> {
     match content_fingerprint(path) {
         Ok(fingerprint) if fingerprint == expected => None,
         Ok(_) => Some(
@@ -2014,8 +2142,8 @@ mod tests {
                 detail: Some("why".to_string()),
             };
             assert_eq!(
-                serde_json::to_value(&probe).unwrap()["status"],
-                serde_json::json!(expected)
+                serde_json::to_value(&probe).unwrap(),
+                serde_json::json!({"status":expected})
             );
         }
     }
@@ -2243,6 +2371,30 @@ mod tests {
         assert!(probe.detail.unwrap().contains("executable"));
     }
 
+    #[test]
+    fn only_the_latest_claimed_picker_result_can_replace_the_grant() {
+        let base = scratch("staged-pick");
+        let a = fixture(&base, "first", "", "");
+        let b = std::fs::canonicalize(fixture(&base, "second", "", "")).unwrap();
+        let selected = selected_for(&a);
+        let ready = ReadyCores::default();
+        let mut pending = PendingPick::default();
+        let old = pending.begin();
+        let abandoned = pending.stage(old, b.clone()).unwrap();
+        let current = pending.begin();
+        assert!(pending.stage(old, b.clone()).is_none());
+        let pick = pending.stage(current, b.clone()).unwrap();
+        assert!(!pending.claim(&abandoned.ticket, &abandoned.path, &selected, &ready));
+        assert!(selected.matches(&fixture_path(&a)).is_some());
+        assert!(pending.claim(&pick.ticket, &pick.path, &selected, &ready));
+        assert!(selected.is_selected(&b));
+        assert!(!pending.claim(&pick.ticket, &pick.path, &selected, &ready));
+        let id = pending.begin();
+        let mismatch = pending.stage(id, b.clone()).unwrap();
+        assert!(!pending.claim(&mismatch.ticket, &fixture_path(&a), &selected, &ready));
+        assert!(selected.is_selected(&b));
+    }
+
     // ---- ready-path gate ------------------------------------------------
 
     #[test]
@@ -2281,7 +2433,8 @@ mod tests {
         let stale = ready.begin_probe();
         let record = |path: &Path| ReadyCore {
             path: std::fs::canonicalize(path).unwrap(),
-            fingerprint: 123,
+            fingerprint: [123; 32],
+            revoked: Arc::default(),
             version: "3.1.0".into(),
         };
         accept_picked_path(&selected, &ready, &second).unwrap();
@@ -2583,6 +2736,82 @@ mod tests {
         );
     }
 
+    #[test]
+    fn npm_replacement_revokes_even_if_shim_is_unchanged() {
+        for (i, target) in ["package.json", "bin/picgo", "dist/index.cjs.js"]
+            .iter()
+            .enumerate()
+        {
+            let base = scratch(&format!("npm-stale-{i}")).join("node_modules");
+            let package = base.join("picgo");
+            for folder in [base.join(".bin"), package.join("bin"), package.join("dist")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for name in ["package.json", "bin/picgo", "dist/index.cjs.js"] {
+                std::fs::write(package.join(name), "original").unwrap();
+            }
+            let scripts = ready_script("3.2.0");
+            let core = fixture(&base.join(".bin"), "picgo", &scripts.0, &scripts.1);
+            let path = fixture_path(&core);
+            let selected = selected_for(&core);
+            let ready = ReadyCores::default();
+            assert_eq!(
+                probe_core_with_timeout(&path, &selected, &ready, PROBE_TIMEOUT).status,
+                PicgoCoreProbeStatus::Ready
+            );
+            let snapshot = ready.require(&path).unwrap();
+            std::fs::write(package.join(target), "modified").unwrap();
+            if i == 0 {
+                assert!(!session_status(&path, &selected, &ready).ready);
+            }
+            assert_eq!(
+                upload_with_snapshot(&snapshot, "unused", PROBE_TIMEOUT)
+                    .unwrap_err()
+                    .code,
+                "coreNotReady"
+            );
+            std::fs::write(package.join(target), "original").unwrap();
+            assert!(!session_status(&path, &selected, &ready).ready);
+            assert!(ready.require(&path).is_err());
+        }
+    }
+
+    #[test]
+    fn cli_failure_does_not_serialize_stderr() {
+        let error = classify_upload(
+            core_run(false, Some(1), "", "token=secret /private/path"),
+            UPLOAD_TIMEOUT,
+        )
+        .unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({"code":"coreExit"})
+        );
+    }
+
+    #[test]
+    fn global_npm_and_canonical_bin_include_manifest() {
+        let base = scratch("npm-global");
+        let package = base.join("node_modules/picgo");
+        std::fs::create_dir_all(package.join("bin")).unwrap();
+        let shim = base.join("picgo.cmd");
+        let entry = package.join("bin/picgo");
+        let manifest = package.join("package.json");
+        std::fs::write(&shim, "launcher").unwrap();
+        std::fs::write(&entry, "entry").unwrap();
+        std::fs::write(&manifest, "v1").unwrap();
+        let old = [
+            content_fingerprint(&shim).unwrap(),
+            content_fingerprint(&entry).unwrap(),
+        ];
+        std::fs::write(&manifest, "v2").unwrap();
+        for (file, previous) in [&shim, &entry].into_iter().zip(old) {
+            assert_ne!(content_fingerprint(file).unwrap(), previous);
+        }
+        std::fs::remove_file(&manifest).unwrap();
+        assert!(content_fingerprint(&shim).is_err());
+    }
+
     // ---- upload output classification -----------------------------------
 
     #[test]
@@ -2826,6 +3055,35 @@ mod tests {
             CoreLaunchError::Unsafe("x".into()).into_upload_error().code,
             "coreNotExecutable"
         );
+    }
+
+    // Only the offline harness supplies a disposable home and a local-only
+    // uploader. Never fall back to a developer's installed Core or config.
+    #[test]
+    #[ignore = "run pnpm --filter folira picgo:verify-local"]
+    fn offline_picgo_cli() {
+        let dir = PathBuf::from(std::env::var_os("FOLIRA_PICGO_FIXTURE").expect("offline fixture"));
+        assert_eq!(std::env::var_os("HOME").as_deref(), Some(dir.as_os_str()));
+        assert!(dir.join("offline.cjs").is_file());
+        let core =
+            dir.join("node_modules/.bin")
+                .join(if cfg!(windows) { "picgo.cmd" } else { "picgo" });
+        let ready = ReadyCores::default();
+        let probe = probe_fixture(&core, &ready);
+        assert_eq!(probe.status, PicgoCoreProbeStatus::Ready, "{probe:?}");
+        assert_eq!(probe.version.as_deref(), Some("3.2.0"));
+        let snapshot = ready.require(&fixture_path(&core)).unwrap();
+        let upload = |name: &str| {
+            upload_with_snapshot(
+                &snapshot,
+                &fixture_path(&dir.join(name)),
+                Duration::from_secs(15),
+            )
+        };
+        let expected = "https://example.invalid/%E4%B8%AD%E6%96%87%20%E8%B7%AF%E5%BE%84.png";
+        assert_eq!(upload("中文 路径.png").unwrap(), expected);
+        assert_eq!(upload("failure.png").unwrap_err().code, "coreNetwork");
+        assert_eq!(upload("中文 路径.png").unwrap(), expected);
     }
 
     // ---- real child processes (fixtures, no network) --------------------

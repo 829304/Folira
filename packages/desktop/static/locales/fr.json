@@ -1,4 +1,18 @@
 {
+  "picgoSetup": {
+    "title": "Installer ou trouver PicGo-Core",
+    "existing": "Vous pouvez aussi chercher dans PATH via {shell}. Vérifiez la provenance.",
+    "install": "Nous recommandons Node.js 22.12+ et npm. Exécutez dans {shell} pour installer séparément et conserver la version globale.",
+    "copy": "Copier la commande",
+    "docs": "Guide officiel",
+    "copied": "Copié",
+    "copyFailed": "Copiez manuellement",
+    "configure": "Uniquement pour changer le service PicGo par défaut partagé avec les autres applications.",
+    "choose": "Vérifiez ce chemin puis choisissez un exécutable fiable en haut.",
+    "desktop": "Lancez PicGo, activez PicGo-Server sur le port 36677 et vérifiez à nouveau.",
+    "inspect": "Pour cette installation, vérifiez le service utilisé. Si tout est configuré, ignorez la suite.",
+    "openFailed": "Ouverture impossible. Copiez le lien ci-dessous."
+  },
   "localHistory": {
     "confirm": "Confirmer la restauration",
     "refresh": "Actualiser",
@@ -654,9 +668,7 @@
           "stateReady": "PicGo-Core est prêt",
           "version": "Version : {version}",
           "executableFilter": "Exécutable PicGo-Core",
-          "configGuideTitle": "Configurer l'hébergement d'images",
-          "configGuide": "Lancez picgo set uploader dans un terminal ou modifiez ~/.picgo/config.json pour choisir l'hébergement. S3, R2 et MinIO passent par des plugins d'hébergement PicGo.",
-          "configGuideHint": "Ce panneau choisit uniquement l'exécutable ; les téléversements utilisent l'hébergement et les plugins déjà configurés dans PicGo-Core.",
+
           "stateNeedsSelection": "PicGo-Core doit être sélectionné à nouveau dans cette session",
           "needsSelectionHint": "Le chemin enregistré n'est affiché qu'à titre indicatif. Choisissez à nouveau l'exécutable PicGo-Core avant de pouvoir le détecter ou l'utiliser."
         }
@@ -1012,6 +1024,7 @@
       "rejected": "PicGo refused the upload",
       "invalidUrl": "PicGo returned an invalid image URL",
       "invalidResponse": "PicGo returned an unexpected response",
+      "responseTooLarge": "La réponse de PicGo dépasse 256 KiB",
       "httpStatus": "PicGo returned an unexpected HTTP status",
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",

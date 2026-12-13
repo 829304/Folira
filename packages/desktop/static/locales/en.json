@@ -1,4 +1,18 @@
 {
+  "picgoSetup": {
+    "title": "Install or locate PicGo-Core",
+    "existing": "Alternatively, search PATH in {shell} and verify the source.",
+    "install": "We recommend Node.js 22.12+ and npm. Run in {shell} for a separate install that preserves global versions.",
+    "copy": "Copy install command",
+    "docs": "Official guide",
+    "copied": "Copied",
+    "copyFailed": "Copy manually",
+    "configure": "Only run to change the shared PicGo default uploader. This can affect other apps.",
+    "choose": "Check this location first. Use Choose above to select a trusted launcher.",
+    "desktop": "Start PicGo Desktop, enable PicGo-Server on port 36677 in settings, then check again.",
+    "inspect": "For this separate install, check the uploader type first. Skip the next step if already configured.",
+    "openFailed": "Could not open the guide. Copy the link below."
+  },
   "localHistory": {
     "confirm": "Confirm restore",
     "refresh": "Refresh",
@@ -654,9 +668,7 @@
           "stateReady": "PicGo-Core is ready",
           "version": "Version: {version}",
           "executableFilter": "PicGo-Core executable",
-          "configGuideTitle": "Configure the image host",
-          "configGuide": "Run picgo set uploader in a terminal, or edit ~/.picgo/config.json, to choose the image host. S3, R2 and MinIO are supported through PicGo uploader plugins.",
-          "configGuideHint": "This panel only chooses which executable to run; uploads use the host and plugins already configured in PicGo-Core.",
+
           "stateNeedsSelection": "PicGo-Core must be selected again in this session",
           "needsSelectionHint": "The stored path is shown for reference. Choose the PicGo-Core executable again before it can be detected or used."
         }
@@ -1012,6 +1024,7 @@
       "rejected": "PicGo refused the upload",
       "invalidUrl": "PicGo returned an invalid image URL",
       "invalidResponse": "PicGo returned an unexpected response",
+      "responseTooLarge": "PicGo response exceeds 256 KiB",
       "httpStatus": "PicGo returned an unexpected HTTP status",
       "authRequired": "PicGo needs you to sign in again",
       "generic": "The image upload failed",

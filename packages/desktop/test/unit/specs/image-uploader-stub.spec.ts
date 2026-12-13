@@ -39,9 +39,9 @@ describe('the image uploader bridge', () => {
 
     expect(upload).toContain("t('notifications.imageUpload.unsupported')")
     expect(upload).toContain("t('notifications.imageUpload.coreNotConfigured')")
-    // The picker command authorizes the path for this process; a path loaded
-    // from storage is never probed or trusted on its own.
-    expect(upload).toContain("invokeUpload<string | null>('pick_picgo_core_path')")
+    // A native pick is staged. A live panel claims its ticket when probing.
+    expect(upload).toContain("'pick_picgo_core_path'")
+    expect(upload).toContain('ticket ? { path, ticket } : { path }')
     expect(upload).toContain("'picgo_core_session_status'")
     // Routing is by the snapshotted id, never by executing the retired script.
     expect(upload).toMatch(/uploader === 'picgo'/)

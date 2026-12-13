@@ -38,6 +38,7 @@
     "tauri:dev-renderer": "vite --config vite.tauri.config.ts",
     "test": "vitest run",
     "test:unit": "vitest run test/unit",
+    "picgo:verify-local": "node scripts/picgo/verify-local.mjs",
     "themes": "node scripts/themes/build.mjs",
     "themes:check": "node scripts/themes/build.mjs --check && node scripts/themes/tokens.mjs --check && node scripts/themes/verify.mjs",
     "typecheck": "pnpm --filter @muyajs/core build:types && vue-tsc --noEmit -p tsconfig.json",

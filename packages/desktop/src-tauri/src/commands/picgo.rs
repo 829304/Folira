@@ -15,8 +15,7 @@
 // PicGo-Core transport in `picgo_core.rs` (see `picgo_shared.rs`).
 
 use super::picgo_shared::{
-    authorized_upload_source, excerpt, test_png_request, validate_url, PicgoUploadError,
-    PicgoUploadRequest,
+    authorized_upload_source, test_png_request, validate_url, PicgoUploadError, PicgoUploadRequest,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -129,29 +128,48 @@ fn upload_payload(path: &str) -> Value {
     serde_json::json!({ "list": [path] })
 }
 
+const MAX_RESPONSE: usize = 256 * 1024;
+
 async fn upload_path(
     client: &reqwest::Client,
     base_url: &str,
     path: &str,
 ) -> Result<String, PicgoUploadError> {
-    let response = client
+    let mut response = client
         .post(format!("{base_url}/upload"))
         .json(&upload_payload(path))
         .send()
         .await
         .map_err(request_error)?;
 
-    // The numeric status is needed even on 2xx: 401/403 mean "host needs
-    // credentials" and have their own caller-facing code, while every other
-    // non-2xx is reported as the HTTP failure it is.
+    // Reject HTTP errors without reading or displaying their response body.
     let status = response.status().as_u16();
-    let body = response.text().await.map_err(|error| {
-        PicgoUploadError::new(
-            "invalidResponse",
-            format!("cannot read PicGo's response body: {error}"),
-        )
-    })?;
-    parse_response(status, &body)
+    if !(200..=299).contains(&status) {
+        return Err(PicgoUploadError::http(status));
+    }
+    let oversized = || PicgoUploadError::new("responseTooLarge", "response exceeds 256 KiB");
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_RESPONSE as u64)
+    {
+        return Err(oversized());
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        if err.is_timeout() {
+            request_error(err)
+        } else {
+            PicgoUploadError::new("invalidResponse", "incomplete HTTP response")
+        }
+    })? {
+        if chunk.len() > MAX_RESPONSE - body.len() {
+            return Err(oversized());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let text = std::str::from_utf8(&body)
+        .map_err(|_| PicgoUploadError::new("invalidResponse", "invalid UTF-8"))?;
+    parse_response(status, text)
 }
 
 fn request_error(error: reqwest::Error) -> PicgoUploadError {
@@ -166,41 +184,25 @@ fn request_error(error: reqwest::Error) -> PicgoUploadError {
 
 /// Turn PicGo's HTTP status and JSON body into the uploaded URL or an error.
 fn parse_response(status: u16, body: &str) -> Result<String, PicgoUploadError> {
-    if status == 401 || status == 403 {
-        return Err(PicgoUploadError::new(
-            "authRequired",
-            format!("PicGo rejected the upload as unauthenticated (HTTP {status})"),
-        ));
-    }
     if !(200..=299).contains(&status) {
-        return Err(PicgoUploadError::new(
-            "httpStatus",
-            format!("PicGo returned HTTP {status}: {}", excerpt(body)),
-        ));
+        return Err(PicgoUploadError::http(status));
     }
-
-    let value: Value = serde_json::from_str(body).map_err(|error| {
-        PicgoUploadError::new(
-            "invalidResponse",
-            format!("PicGo returned invalid JSON ({error}): {}", excerpt(body)),
-        )
-    })?;
+    let value: Value = serde_json::from_str(body)
+        .map_err(|_| PicgoUploadError::new("invalidResponse", "invalid JSON"))?;
 
     // Some PicGo versions omit `success` on success, so only an explicit false
     // is treated as a refusal; anything else is judged by whether it named a
     // URL.
     if value.get("success").and_then(Value::as_bool) == Some(false) {
-        return Err(PicgoUploadError::new("rejected", rejection_message(&value)));
+        return Err(PicgoUploadError::new(
+            "rejected",
+            "PicGo rejected the upload",
+        ));
     }
 
     let candidate = result_url(&value)
         .or_else(|| items_url(&value))
-        .ok_or_else(|| {
-            PicgoUploadError::new(
-                "invalidResponse",
-                format!("PicGo's response contains no image URL: {}", excerpt(body)),
-            )
-        })?;
+        .ok_or_else(|| PicgoUploadError::new("invalidResponse", "missing image URL"))?;
     validate_url(&candidate)
 }
 
@@ -224,18 +226,6 @@ fn items_url(value: &Value) -> Option<String> {
         .get("imgUrl")?
         .as_str()
         .map(str::to_owned)
-}
-
-fn rejection_message(value: &Value) -> String {
-    for key in ["message", "msg", "detail", "error"] {
-        if let Some(message) = value.get(key).and_then(Value::as_str) {
-            let message = message.trim();
-            if !message.is_empty() {
-                return message.to_string();
-            }
-        }
-    }
-    "PicGo rejected the upload".to_string()
 }
 
 #[cfg(test)]
@@ -276,6 +266,10 @@ mod tests {
     /// connection has been answered. The response is written verbatim so a test
     /// can send 302s as well as JSON.
     fn spawn_server(response: String) -> (u16, thread::JoinHandle<Vec<u8>>) {
+        spawn_server_bytes(response.into_bytes())
+    }
+
+    fn spawn_server_bytes(response: Vec<u8>) -> (u16, thread::JoinHandle<Vec<u8>>) {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind a fake PicGo server");
         let port = listener
             .local_addr()
@@ -302,7 +296,7 @@ mod tests {
                 request.extend_from_slice(&chunk[..read]);
             }
             stream
-                .write_all(response.as_bytes())
+                .write_all(&response)
                 .expect("fake PicGo server write");
             stream.flush().ok();
             request
@@ -318,6 +312,101 @@ mod tests {
     async fn upload_to(port: u16, path: &str) -> Result<String, PicgoUploadError> {
         let client = client().expect("HTTP client");
         upload_path(&client, &format!("http://127.0.0.1:{port}"), path).await
+    }
+
+    #[tokio::test]
+    async fn limits_announced_and_chunked_bodies_and_refuses_invalid_utf8() {
+        let chunk = "a".repeat(65536);
+        for response in [
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                MAX_RESPONSE + 1
+            ),
+            format!(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{}1\r\nx\r\n0\r\n\r\n",
+                format!("10000\r\n{chunk}\r\n").repeat(4)
+            ),
+        ] {
+            let (port, server) = spawn_server(response);
+            assert_eq!(
+                upload_to(port, "test.png").await.unwrap_err().code,
+                "responseTooLarge"
+            );
+            server.join().unwrap();
+        }
+        let (port, server) =
+            spawn_server_bytes(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n\xff".to_vec());
+        assert_eq!(
+            upload_to(port, "test.png").await.unwrap_err().code,
+            "invalidResponse"
+        );
+        server.join().unwrap();
+        let mut body = r#"{"result":"https://cdn.invalid/a"}"#.to_string();
+        body.push_str(&" ".repeat(MAX_RESPONSE - body.len()));
+        let (port, server) = spawn_server(http_response(200, "OK", "", &body));
+        assert_eq!(
+            upload_to(port, "test.png").await.unwrap(),
+            "https://cdn.invalid/a"
+        );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn status_is_the_only_response_detail() {
+        let error = parse_response(503, "token=secret").unwrap_err();
+        assert_eq!(
+            serde_json::to_value(error).unwrap(),
+            serde_json::json!({"code":"httpStatus","detail":"503"})
+        );
+    }
+
+    #[tokio::test]
+    #[ignore = "run pnpm --filter folira picgo:verify-local"]
+    async fn offline_picgo_http() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("FOLIRA_PICGO_FIXTURE").expect("offline fixture"),
+        );
+        let port = std::env::var("FOLIRA_PICGO_FIXTURE_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let secret = std::env::var("FOLIRA_PICGO_TEST_SECRET").expect("fixture secret");
+        assert_eq!(secret.len(), 64);
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-picgo-secret", secret.parse().unwrap());
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(UPLOAD_TIMEOUT)
+            .default_headers(headers)
+            .build()
+            .unwrap();
+        let url = format!("http://127.0.0.1:{port}");
+        let image = dir.join("中文 路径.png");
+        assert_eq!(
+            upload_to(port, image.to_str().unwrap())
+                .await
+                .unwrap_err()
+                .code,
+            "authRequired"
+        );
+        let expected = "https://example.invalid/%E4%B8%AD%E6%96%87%20%E8%B7%AF%E5%BE%84.png";
+        assert_eq!(
+            upload_path(&client, &url, image.to_str().unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
+        let error = upload_path(&client, &url, dir.join("failure.png").to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "httpStatus");
+        assert_eq!(
+            upload_path(&client, &url, image.to_str().unwrap())
+                .await
+                .unwrap(),
+            expected
+        );
     }
 
     #[test]
@@ -376,14 +465,14 @@ mod tests {
     }
 
     #[test]
-    fn success_false_is_rejected_with_picgo_message() {
+    fn success_false_does_not_echo_picgo_message() {
         let error = parse_response(
             200,
             r#"{"success":false,"message":"Invalid token, please re-login"}"#,
         )
         .unwrap_err();
         assert_eq!(error.code, "rejected");
-        assert_eq!(error.detail, "Invalid token, please re-login");
+        assert!(!error.detail.contains("Invalid token"));
     }
 
     #[test]

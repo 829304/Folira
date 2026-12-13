@@ -1110,6 +1110,7 @@ dependencies = [
  "chardetng",
  "encoding_rs",
  "flate2",
+ "getrandom 0.3.4",
  "libc",
  "notify",
  "percent-encoding",
